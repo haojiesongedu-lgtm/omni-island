@@ -1,0 +1,66 @@
+system HUD sources volume=true display=1 keyboard=1
+foreground presentation Fullscreen
+global shortcut registered=true
+fullscreen avoidance hide
+system HUD 音量 31% Speaker
+system HUD 音量 37% Speaker
+system HUD 音量 31% Speaker
+system HUD 音量 37% Speaker
+system HUD 音量 31% Speaker
+system HUD 音量 37% Speaker
+system HUD 音量 31% Speaker
+system HUD 音量 25% Speaker
+foreground presentation Normal
+fullscreen avoidance reveal
+system HUD 音量 31% Speaker
+system HUD 音量 37% Speaker
+system HUD 音量 31% Speaker
+system HUD 音量 37% Speaker
+system HUD 音量 31% Speaker
+system HUD 音量 37% Speaker
+system HUD 音量 31% Speaker
+system HUD 音量 25% Speaker
+system HUD 亮度 52% Sun
+system HUD 亮度 48% Sun
+system HUD 亮度 52% Sun
+system HUD 亮度 48% Sun
+system HUD 亮度 52% Sun
+system HUD 亮度 48% Sun
+system HUD 亮度 43% Sun
+system HUD 键盘背光 63% Keyboard
+system HUD 键盘背光 58% Keyboard
+system HUD 键盘背光 63% Keyboard
+system HUD 键盘背光 58% Keyboard
+system HUD 键盘背光 63% Keyboard
+system HUD 键盘背光 58% Keyboard
+system HUD 键盘背光 54% Keyboard
+explicit panel focus
+return focus to previous application
+foreground presentation Maximized
+foreground presentation Normal
+foreground presentation Fullscreen
+fullscreen avoidance hide
+foreground presentation Normal
+fullscreen avoidance reveal
+foreground presentation Maximized
+foreground presentation Normal
+foreground presentation Fullscreen
+fullscreen avoidance hide
+foreground presentation Normal
+fullscreen avoidance reveal
+foreground presentation Maximized
+foreground presentation Normal
+foreground presentation Fullscreen
+fullscreen avoidance hide
+foreground presentation Normal
+fullscreen avoidance reveal
+foreground presentation Maximized
+foreground presentation Normal
+foreground presentation Fullscreen
+fullscreen avoidance hide
+foreground presentation Normal
+fullscreen avoidance reveal
+foreground presentation Maximized
+foreground presentation Normal
+foreground presentation Fullscreen
+fullscreen avoidance hide

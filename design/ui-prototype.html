@@ -1,0 +1,1116 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OmniIsland v2 — 旗舰级跨平台灵动岛高保真 UI 原型</title>
+  <style>
+    :root {
+      --black: #000000;
+      --surface-1: rgba(255, 255, 255, 0.08);
+      --surface-2: rgba(255, 255, 255, 0.14);
+      --border-subtle: rgba(255, 255, 255, 0.09);
+      --text-primary: #ffffff;
+      --text-secondary: rgba(255, 255, 255, 0.56);
+      --text-muted: rgba(255, 255, 255, 0.36);
+      --album-accent: #e86f4a;
+      --green: #4ade80;
+      --amber: #fbbf24;
+      --violet: #a78bfa;
+      --spring: cubic-bezier(0.22, 1.12, 0.36, 1);
+      --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Segoe UI", sans-serif;
+      --font-mono: "SF Mono", "JetBrains Mono", ui-monospace, monospace;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      height: 100%;
+      font-family: var(--font-sans);
+      color: var(--text-primary);
+      -webkit-font-smoothing: antialiased;
+      font-feature-settings: "tnum" 1;
+      overflow: hidden;
+    }
+    button { font: inherit; color: inherit; background: none; border: none; cursor: pointer; outline: none; }
+
+    /* ============================================================
+       REALISTIC DESKTOP BACKDROPS (macOS / Windows / Linux)
+    ============================================================ */
+    .desktop {
+      position: relative;
+      width: 100vw;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      transition: background 0.35s ease;
+    }
+    .desktop[data-os="macos"] {
+      background:
+        radial-gradient(ellipse 80% 60% at 22% 18%, rgba(59, 130, 246, 0.18), transparent 60%),
+        radial-gradient(ellipse 65% 55% at 78% 82%, rgba(232, 111, 74, 0.14), transparent 60%),
+        linear-gradient(160deg, #121621 0%, #1a2030 50%, #0f131c 100%);
+    }
+    .desktop[data-os="windows"] {
+      background:
+        radial-gradient(circle at 50% 45%, rgba(37, 99, 235, 0.28), transparent 55%),
+        linear-gradient(160deg, #0b1324 0%, #12213d 55%, #09101d 100%);
+    }
+    .desktop[data-os="linux"] {
+      background:
+        radial-gradient(ellipse 65% 50% at 30% 20%, rgba(74, 222, 128, 0.12), transparent 60%),
+        linear-gradient(160deg, #101318 0%, #171c25 55%, #0d1015 100%);
+    }
+
+    /* macOS Menu Bar */
+    .os-menubar {
+      position: absolute;
+      top: 0; left: 0; right: 0;
+      height: 30px;
+      padding: 0 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12.5px;
+      font-weight: 500;
+      color: rgba(255, 255, 255, 0.84);
+      background: rgba(10, 12, 18, 0.28);
+      backdrop-filter: blur(20px);
+      pointer-events: none;
+      transition: opacity 0.25s ease;
+    }
+    .desktop[data-os="windows"] .os-menubar { opacity: 0; }
+    .os-menubar-left, .os-menubar-right { display: flex; align-items: center; gap: 15px; }
+
+    /* ============================================================
+       NOTCH SHELL WITH TRUE CONCAVE INVERTED EARS (macOS)
+    ============================================================ */
+    .island-anchor {
+      position: relative;
+      z-index: 40;
+      margin-top: 10px;
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      transition: margin-top 0.25s ease;
+    }
+    .desktop[data-os="macos"] .island-anchor {
+      margin-top: 0;
+    }
+
+    .notch-ear {
+      width: 16px;
+      height: 16px;
+      flex-shrink: 0;
+      display: none;
+      pointer-events: none;
+    }
+    .desktop[data-os="macos"] .notch-ear { display: block; }
+
+    .island {
+      position: relative;
+      background: var(--black);
+      overflow: hidden;
+      transition:
+        width 0.36s var(--spring),
+        height 0.36s var(--spring),
+        border-radius 0.36s var(--spring),
+        box-shadow 0.28s ease;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(255, 255, 255, 0.10);
+    }
+
+    /* macOS: pure seamless black attached to top bezel, no top border */
+    .desktop[data-os="macos"] .island {
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
+    }
+
+    /* Compact Music Pill */
+    .island.compact-music {
+      width: 268px;
+      height: 36px;
+      border-radius: 999px;
+      cursor: pointer;
+    }
+    .desktop[data-os="macos"] .island.compact-music { border-radius: 0 0 16px 16px; }
+    .island.compact-music:hover { width: 282px; }
+
+    /* Compact Live Activity Timer Pill (Atoll style) */
+    .island.compact-timer {
+      width: 316px;
+      height: 38px;
+      border-radius: 999px;
+      cursor: pointer;
+    }
+    .desktop[data-os="macos"] .island.compact-timer { border-radius: 0 0 17px 17px; }
+
+    /* Transient System HUD Pill */
+    .island.hud {
+      width: 296px;
+      height: 40px;
+      border-radius: 999px;
+    }
+    .desktop[data-os="macos"] .island.hud { border-radius: 0 0 18px 18px; }
+
+    /* Expanded Flagship Hub (Wide, Airy, Split Layout like Atoll / boring.notch) */
+    .island.expanded {
+      width: 644px;
+      height: 204px;
+      border-radius: 26px;
+    }
+    .desktop[data-os="macos"] .island.expanded { border-radius: 0 0 26px 26px; }
+
+    /* ============================================================
+       COMPACT VIEWS
+    ============================================================ */
+    .view-layer {
+      position: absolute;
+      inset: 0;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.18s ease;
+    }
+    .island.compact-music .layer-compact-music,
+    .island.compact-timer .layer-compact-timer,
+    .island.hud .layer-hud {
+      opacity: 1;
+      pointer-events: auto;
+    }
+    .island.expanded .layer-expanded {
+      opacity: 1;
+      pointer-events: auto;
+      transition: opacity 0.22s ease 0.08s;
+    }
+
+    .compact-row {
+      height: 100%;
+      padding: 0 13px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .mini-cover {
+      width: 22px;
+      height: 22px;
+      border-radius: 5px;
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+
+    /* Spectrum bars */
+    .eq {
+      display: inline-flex;
+      align-items: center;
+      gap: 2.5px;
+      height: 14px;
+    }
+    .eq i {
+      width: 2.5px;
+      border-radius: 99px;
+      background: var(--album-accent);
+      animation: eq 0.85s ease-in-out infinite alternate;
+    }
+    .eq i:nth-child(1) { height: 6px; animation-delay: 0s; }
+    .eq i:nth-child(2) { height: 13px; animation-delay: 0.18s; }
+    .eq i:nth-child(3) { height: 9px; animation-delay: 0.36s; }
+    .eq i:nth-child(4) { height: 12px; animation-delay: 0.1s; }
+    .eq.paused i { animation: none; height: 3px !important; opacity: 0.35; }
+    @keyframes eq { 0% { transform: scaleY(0.32); } 100% { transform: scaleY(1); } }
+
+    /* Live Timer Pill (Atoll style) */
+    .live-timer-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .live-timer-stack {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 3px;
+    }
+    .live-timer-num {
+      font-size: 13.5px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      line-height: 1;
+    }
+    .live-timer-bar {
+      width: 34px;
+      height: 2.5px;
+      border-radius: 99px;
+      background: rgba(255, 255, 255, 0.16);
+      overflow: hidden;
+    }
+    .live-timer-bar span {
+      display: block;
+      width: 38%;
+      height: 100%;
+      background: var(--green);
+      border-radius: 99px;
+    }
+    .micro-circle-btn {
+      width: 22px;
+      height: 22px;
+      border-radius: 50%;
+      background: rgba(255, 255, 255, 0.14);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: #ffffff;
+      transition: background 0.14s ease;
+    }
+    .micro-circle-btn:hover { background: rgba(255, 255, 255, 0.24); }
+
+    /* HUD Bar */
+    .hud-track {
+      flex: 1;
+      height: 5px;
+      border-radius: 99px;
+      background: rgba(255, 255, 255, 0.16);
+      overflow: hidden;
+    }
+    .hud-fill {
+      width: 72%;
+      height: 100%;
+      border-radius: 99px;
+      background: #ffffff;
+    }
+
+    /* ============================================================
+       EXPANDED FLAGSHIP HUB (Atoll / boring.notch Architecture)
+    ============================================================ */
+    .exp-shell {
+      height: 100%;
+      padding: 12px 20px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    /* Top Icon-Only Bar (Left Nav | Center Notch Space | Right Utilities) */
+    .exp-topbar {
+      height: 26px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .top-icon-group {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .top-icon-btn {
+      width: 26px;
+      height: 26px;
+      border-radius: 7px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: var(--text-secondary);
+      transition: color 0.14s ease, background 0.14s ease;
+    }
+    .top-icon-btn:hover { color: var(--text-primary); background: rgba(255, 255, 255, 0.08); }
+    .top-icon-btn.active { color: var(--text-primary); }
+
+    /* Apple-style Green Battery Pill */
+    .battery-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+      padding: 2px 6px;
+      border-radius: 5px;
+      background: var(--green);
+      color: #05140a;
+      font-size: 10.5px;
+      font-weight: 750;
+      letter-spacing: -0.02em;
+      position: relative;
+      margin-right: 3px;
+    }
+    .battery-pill::after {
+      content: "";
+      position: absolute;
+      right: -3px;
+      top: 50%;
+      transform: translateY(-50%);
+      width: 2px;
+      height: 6px;
+      border-radius: 0 2px 2px 0;
+      background: rgba(255, 255, 255, 0.35);
+    }
+
+    /* Main Content Stage */
+    .exp-stage {
+      flex: 1;
+      min-height: 0;
+    }
+    .pane { display: none; height: 100%; }
+    .pane.active { display: flex; }
+
+    /* === PANE 1: HOME (Split 58% Media Hero + 42% Calendar/Today) === */
+    .home-split {
+      width: 100%;
+      display: grid;
+      grid-template-columns: 1.42fr 1fr;
+      gap: 22px;
+      align-items: center;
+    }
+
+    .media-hero {
+      display: flex;
+      align-items: center;
+      gap: 18px;
+      min-width: 0;
+    }
+
+    .artwork-wrap {
+      position: relative;
+      width: 112px;
+      height: 112px;
+      flex-shrink: 0;
+    }
+    .artwork-svg {
+      width: 112px;
+      height: 112px;
+      border-radius: 16px;
+      display: block;
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.55);
+    }
+    .source-badge {
+      position: absolute;
+      right: -5px;
+      bottom: -5px;
+      width: 26px;
+      height: 26px;
+      border-radius: 8px;
+      background: rgba(255, 255, 255, 0.92);
+      color: #111111;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+    }
+
+    .media-col {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .track-title {
+      font-size: 16px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .track-artist {
+      font-size: 13.5px;
+      font-weight: 500;
+      color: var(--album-accent);
+      margin-top: -5px;
+    }
+
+    .scrubber-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      margin-top: 2px;
+    }
+    .scrubber-track {
+      width: 100%;
+      height: 5px;
+      border-radius: 99px;
+      background: rgba(255, 255, 255, 0.16);
+      overflow: hidden;
+      cursor: pointer;
+    }
+    .scrubber-fill {
+      width: 24%;
+      height: 100%;
+      border-radius: 99px;
+      background: #ffffff;
+    }
+    .scrubber-times {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--album-accent);
+    }
+
+    .transport-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-top: 2px;
+      padding-right: 4px;
+    }
+    .tr-btn {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      color: #ffffff;
+      transition: transform 0.12s ease, background 0.14s ease;
+    }
+    .tr-btn:hover { background: rgba(255, 255, 255, 0.10); }
+    .tr-btn:active { transform: scale(0.92); }
+    .tr-btn.dim { color: rgba(255, 255, 255, 0.72); }
+
+    /* Right Calendar / Companion Column */
+    .calendar-col {
+      height: 112px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      padding-left: 14px;
+      border-left: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .cal-date {
+      font-size: 13px;
+      font-weight: 650;
+      color: var(--text-primary);
+    }
+    .cal-empty {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      text-align: center;
+      color: var(--text-secondary);
+    }
+    .cal-empty strong { font-size: 12.5px; font-weight: 600; color: var(--text-primary); }
+    .cal-empty span { font-size: 11.5px; color: var(--text-muted); }
+
+    /* === PANE 2: FILE SHELF (NotchDrop / boring.notch Tray) === */
+    .shelf-grid {
+      width: 100%;
+      display: grid;
+      grid-template-columns: 165px 1fr;
+      gap: 14px;
+      align-items: stretch;
+    }
+    .drop-well {
+      border-radius: 16px;
+      border: 1.5px dashed rgba(255, 255, 255, 0.20);
+      background: rgba(255, 255, 255, 0.035);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      color: var(--text-secondary);
+      font-size: 12px;
+      transition: all 0.16s ease;
+    }
+    .drop-well:hover {
+      border-color: rgba(255, 255, 255, 0.42);
+      background: rgba(255, 255, 255, 0.07);
+      color: #ffffff;
+    }
+    .shelf-tray {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+    }
+    .file-card {
+      border-radius: 14px;
+      background: var(--surface-1);
+      padding: 12px 10px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      align-items: flex-start;
+      text-align: left;
+      transition: background 0.14s ease;
+    }
+    .file-card:hover { background: var(--surface-2); }
+    .file-card strong {
+      font-size: 12px;
+      font-weight: 600;
+      width: 100%;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin-top: 8px;
+    }
+    .file-card span { font-size: 10.5px; color: var(--text-muted); font-family: var(--font-mono); }
+
+    /* === PANE 3: TIMER === */
+    .timer-split {
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 8px;
+    }
+    .timer-big {
+      font-size: 48px;
+      font-weight: 700;
+      letter-spacing: -0.03em;
+      line-height: 1;
+    }
+    .timer-sub { font-size: 12px; color: var(--green); margin-top: 6px; font-weight: 550; }
+    .timer-btns { display: flex; gap: 10px; }
+    .t-pill {
+      height: 36px;
+      padding: 0 18px;
+      border-radius: 999px;
+      font-size: 12.5px;
+      font-weight: 600;
+      background: var(--surface-1);
+      transition: background 0.14s ease;
+    }
+    .t-pill:hover { background: var(--surface-2); }
+    .t-pill.green { background: var(--green); color: #05140a; }
+
+    /* === PANE 4: CLIPBOARD === */
+    .clip-grid {
+      width: 100%;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 10px;
+    }
+    .clip-card {
+      border-radius: 14px;
+      background: var(--surface-1);
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      text-align: left;
+      transition: background 0.14s ease;
+    }
+    .clip-card:hover { background: var(--surface-2); }
+    .clip-code {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      line-height: 1.45;
+      color: #ffffff;
+      display: -webkit-box;
+      -webkit-line-clamp: 3;
+      -webkit-box-orient: vertical;
+      overflow: hidden;
+    }
+    .clip-meta { font-size: 10.5px; color: var(--text-muted); margin-top: 8px; }
+
+    /* === PANE 5: AI AGENTS (fly-island / ping-island inspired) === */
+    .ai-grid {
+      width: 100%;
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+    .ai-card {
+      border-radius: 16px;
+      background: var(--surface-1);
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+    }
+    .ai-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 13px;
+      font-weight: 650;
+    }
+    .ai-badge {
+      font-size: 10.5px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-weight: 600;
+    }
+    .ai-badge.run { background: rgba(74, 222, 128, 0.18); color: var(--green); }
+    .ai-badge.wait { background: rgba(167, 139, 250, 0.18); color: var(--violet); }
+    .ai-desc { font-size: 12px; color: var(--text-secondary); margin: 6px 0 10px; }
+    .ai-actions { display: flex; gap: 8px; }
+    .ai-btn {
+      height: 26px;
+      padding: 0 12px;
+      border-radius: 999px;
+      font-size: 11.5px;
+      font-weight: 600;
+      background: rgba(255, 255, 255, 0.12);
+    }
+    .ai-btn.allow { background: #ffffff; color: #000000; }
+
+    /* ============================================================
+       BOTTOM PROTOTYPE CONTROL DOCK
+    ============================================================ */
+    .demo-dock {
+      position: absolute;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+      justify-content: center;
+      padding: 8px 12px;
+      border-radius: 14px;
+      background: rgba(10, 12, 18, 0.78);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      backdrop-filter: blur(22px);
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55);
+    }
+    .dock-group { display: flex; align-items: center; gap: 4px; }
+    .dock-sep { width: 1px; height: 16px; background: rgba(255, 255, 255, 0.12); }
+    .dock-btn {
+      height: 28px;
+      padding: 0 10px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-secondary);
+      transition: all 0.14s ease;
+    }
+    .dock-btn:hover { color: #ffffff; background: rgba(255, 255, 255, 0.08); }
+    .dock-btn.active { color: #000000; background: #ffffff; font-weight: 600; }
+
+    .toast {
+      position: absolute;
+      bottom: 84px;
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 7px 14px;
+      border-radius: 999px;
+      background: #000000;
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      font-size: 12px;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s ease;
+    }
+    .toast.show { opacity: 1; }
+  </style>
+</head>
+<body>
+  <div class="desktop" id="desktop" data-os="macos">
+    <div class="os-menubar">
+      <div class="os-menubar-left">
+        <svg width="12" height="14" viewBox="0 0 14 17" fill="currentColor"><path d="M11.6 9.1c0-1.9 1.6-2.9 1.7-2.9-.9-1.3-2.3-1.5-2.8-1.6-1.2-.1-2.3.7-2.9.7-.6 0-1.5-.7-2.5-.7-1.3 0-2.5.8-3.2 1.9-1.4 2.4-.3 5.9 1 7.8.6.9 1.4 2 2.4 1.9 1 0 1.3-.6 2.5-.6s1.5.6 2.5.6c1 0 1.7-.9 2.3-1.8.7-1.1 1-2.1 1-2.2 0-.1-2-.8-2-3.1zM9.6 3.2c.5-.6.9-1.5.8-2.4-.8 0-1.7.5-2.3 1.2-.5.6-.9 1.5-.8 2.3.9.1 1.8-.4 2.3-1.1z"/></svg>
+        <strong>OmniIsland</strong>
+        <span>文件</span>
+        <span>编辑</span>
+        <span>视图</span>
+      </div>
+      <div class="os-menubar-right">
+        <span>Wi-Fi</span>
+        <span>21:18</span>
+      </div>
+    </div>
+
+    <!-- True-Black Seamless Dynamic Island with Concave Ears -->
+    <div class="island-anchor">
+      <!-- Left Concave Inverted Ear -->
+      <svg class="notch-ear" viewBox="0 0 16 16" fill="none">
+        <path d="M0 0H16V16C16 7.163 8.837 0 0 0Z" fill="#000000"/>
+      </svg>
+
+      <div class="island expanded" id="island">
+
+        <!-- Layer 1: Compact Music Pill -->
+        <div class="view-layer layer-compact-music" id="layer-compact-music">
+          <div class="compact-row">
+            <div class="mini-cover">
+              <svg viewBox="0 0 40 40" width="22" height="22">
+                <rect width="40" height="40" fill="#7c2d12"/>
+                <circle cx="20" cy="14" r="10" fill="#ea580c" opacity="0.85"/>
+                <path d="M0 28 Q16 20 40 26 L40 40 L0 40 Z" fill="#431407"/>
+              </svg>
+            </div>
+            <span class="eq" id="compact-eq"><i></i><i></i><i></i><i></i></span>
+          </div>
+        </div>
+
+        <!-- Layer 2: Compact Live Activity Timer Pill (Atoll style) -->
+        <div class="view-layer layer-compact-timer" id="layer-compact-timer">
+          <div class="compact-row">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#4ade80" stroke-width="2.2" stroke-linecap="round">
+              <circle cx="12" cy="13" r="8" stroke-dasharray="38 14"/>
+              <path d="M12 9v4l2.5 1.5M10 2h4"/>
+            </svg>
+            <div class="live-timer-right">
+              <div class="live-timer-stack">
+                <span class="live-timer-num" id="live-timer-num">9:55</span>
+                <span class="live-timer-bar"><span></span></span>
+              </div>
+              <button class="micro-circle-btn" id="micro-pause" title="暂停">
+                <svg width="9" height="9" viewBox="0 0 10 10" fill="currentColor"><rect x="1.5" y="1" width="2.6" height="8" rx="0.8"/><rect x="5.9" y="1" width="2.6" height="8" rx="0.8"/></svg>
+              </button>
+              <button class="micro-circle-btn" id="micro-stop" title="结束">
+                <svg width="9" height="9" viewBox="0 0 10 10" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M2 2l6 6M8 2L2 8"/></svg>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Layer 3: Transient System HUD -->
+        <div class="view-layer layer-hud">
+          <div class="compact-row">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="#ffffff"/>
+              <path d="M15.5 8.5a5 5 0 010 7M19 5a10 10 0 010 14"/>
+            </svg>
+            <div class="hud-track"><div class="hud-fill"></div></div>
+            <span style="font-size:12px;font-weight:600;color:var(--text-secondary)">72%</span>
+          </div>
+        </div>
+
+        <!-- Layer 4: Expanded Flagship Hub -->
+        <div class="view-layer layer-expanded">
+          <div class="exp-shell">
+            <!-- Top Icon-Only Header -->
+            <div class="exp-topbar">
+              <div class="top-icon-group" id="nav-icons">
+                <button class="top-icon-btn active" data-pane="home" title="主页（媒体与日程）">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M11.47 3.84a.75.75 0 011.06 0l8.69 8.69a.75.75 0 101.06-1.06l-8.689-8.69a2.25 2.25 0 00-3.182 0l-8.69 8.69a.75.75 0 001.061 1.06l8.69-8.69z"/><path d="M12 5.432l8.159 8.159c.03.03.06.058.091.086v6.198c0 1.035-.84 1.875-1.875 1.875H15a.75.75 0 01-.75-.75v-4.5a.75.75 0 00-.75-.75h-3a.75.75 0 00-.75.75V21a.75.75 0 01-.75.75H5.625a1.875 1.875 0 01-1.875-1.875v-6.198a2.29 2.29 0 00.091-.086L12 5.43z"/></svg>
+                </button>
+                <button class="top-icon-btn" data-pane="shelf" title="文件中转架">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11L2 12v6a2 2 0 002 2h16a2 2 0 002-2v-6l-3.45-6.89A2 2 0 0016.76 4H7.24a2 2 0 00-1.79 1.11z"/></svg>
+                </button>
+                <button class="top-icon-btn" data-pane="timer" title="专注计时">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 1.5M9 2h6"/></svg>
+                </button>
+                <button class="top-icon-btn" data-pane="clipboard" title="剪贴板历史">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 012 2v14a2 2 0 01-2 2H6a2 2 0 01-2-2V6a2 2 0 012-2h2"/></svg>
+                </button>
+                <button class="top-icon-btn" data-pane="agents" title="AI 代理中枢">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+                </button>
+              </div>
+
+              <!-- Right Utility Cluster -->
+              <div class="top-icon-group">
+                <button class="top-icon-btn" id="btn-collapse-icon" title="收起为胶囊 (Esc)">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 15l-6-6-6 6"/></svg>
+                </button>
+                <button class="top-icon-btn" id="btn-settings-icon" title="偏好设置">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 01-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-4 0v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 010-4h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 012.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 014 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 010 4h-.09c-.66 0-1.25.4-1.51 1z"/></svg>
+                </button>
+              </div>
+            </div>
+
+            <!-- Main Stage -->
+            <div class="exp-stage">
+
+              <!-- PANE 1: HOME (Split Media + Calendar) -->
+              <div class="pane active" data-panel="home">
+                <div class="home-split">
+                  <div class="media-hero">
+                    <div class="artwork-wrap">
+                      <!-- Crisp Architectural Album Art SVG -->
+                      <svg class="artwork-svg" viewBox="0 0 112 112" fill="none">
+                        <defs>
+                          <linearGradient id="wall" x1="0" y1="0" x2="112" y2="112" gradientUnits="userSpaceOnUse">
+                            <stop offset="0%" stop-color="#9a3412"/>
+                            <stop offset="55%" stop-color="#5c1d0c"/>
+                            <stop offset="100%" stop-color="#270b06"/>
+                          </linearGradient>
+                          <linearGradient id="sky" x1="20" y1="16" x2="62" y2="62" gradientUnits="userSpaceOnUse">
+                            <stop offset="0%" stop-color="#7dd3fc"/>
+                            <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.35"/>
+                          </linearGradient>
+                        </defs>
+                        <rect width="112" height="112" fill="url(#wall)"/>
+                        <path d="M22 64V36C22 22 33 14 44 14C55 14 66 22 66 36V64H22Z" fill="url(#sky)"/>
+                        <path d="M44 14V64M22 40H66" stroke="#5c1d0c" stroke-width="2.5"/>
+                        <path d="M0 72C26 56 54 60 112 78V112H0V72Z" fill="#7c2d12"/>
+                        <path d="M0 86C34 72 68 82 112 94V112H0V86Z" fill="#431407"/>
+                      </svg>
+                      <span class="source-badge" title="Apple Music / MPRIS / SMTC">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3v10.55A4 4 0 1014 17V7h4V3h-6z"/></svg>
+                      </span>
+                    </div>
+
+                    <div class="media-col">
+                      <div class="track-title">One More Hour</div>
+                      <div class="track-artist">Tame Impala</div>
+                      <div class="scrubber-wrap">
+                        <div class="scrubber-track"><div class="scrubber-fill"></div></div>
+                        <div class="scrubber-times"><span>1:42</span><span>7:13</span></div>
+                      </div>
+                      <div class="transport-row">
+                        <button class="tr-btn dim" title="随机播放">
+                          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/></svg>
+                        </button>
+                        <button class="tr-btn" id="btn-prev" title="上一曲">
+                          <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><path d="M11 18V6l-8.5 6 8.5 6zm.5-6l8.5 6V6l-8.5 6z"/></svg>
+                        </button>
+                        <button class="tr-btn" id="btn-play" title="播放 / 暂停">
+                          <svg id="play-svg" width="22" height="22" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1.2"/><rect x="14" y="4" width="4" height="16" rx="1.2"/></svg>
+                        </button>
+                        <button class="tr-btn" id="btn-next" title="下一曲">
+                          <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor"><path d="M4 18l8.5-6L4 6v12zm9-12v12l8.5-6L13 6z"/></svg>
+                        </button>
+                        <button class="tr-btn dim" title="音频输出设备">
+                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><line x1="2" y1="20" x2="22" y2="20"/></svg>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="calendar-col">
+                    <div class="cal-date">周五, 12月11日</div>
+                    <div class="cal-empty">
+                      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="rgba(255,255,255,0.55)" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+                        <rect x="3" y="4" width="18" height="18" rx="3"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>
+                      </svg>
+                      <strong>今日暂无日程</strong>
+                      <span>专注享受当下节奏</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- PANE 2: FILE SHELF -->
+              <div class="pane" data-panel="shelf">
+                <div class="shelf-grid">
+                  <button class="drop-well" id="btn-sim-drop">
+                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M12 16V4m0 0l-4 4m4-4l4 4M4 17v2a2 2 0 002 2h12a2 2 0 002-2v-2"/></svg>
+                    <span>拖入文件暂存</span>
+                  </button>
+                  <div class="shelf-tray" id="shelf-tray">
+                    <button class="file-card" data-copy="ui-prototype.html">
+                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="1.8"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+                      <strong>ui-prototype.html</strong>
+                      <span>24 KB</span>
+                    </button>
+                    <button class="file-card" data-copy="architecture.md">
+                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#a78bfa" stroke-width="1.8"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+                      <strong>architecture.md</strong>
+                      <span>6.8 KB</span>
+                    </button>
+                    <button class="file-card" data-copy="release-v0.1.dmg">
+                      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#4ade80" stroke-width="1.8"><path d="M21 16V8a2 2 0 00-1-1.73l-7-4a2 2 0 00-2 0l-7 4A2 2 0 003 8v8a2 2 0 001 1.73l7 4a2 2 0 002 0l7-4A2 2 0 0021 16z"/></svg>
+                      <strong>release-v0.1.dmg</strong>
+                      <span>3.4 MB</span>
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- PANE 3: TIMER -->
+              <div class="pane" data-panel="timer">
+                <div class="timer-split">
+                  <div>
+                    <div class="timer-big" id="timer-big">09:55</div>
+                    <div class="timer-sub">● 专注倒计时运行中 · 收起时自动显示在胶囊右侧</div>
+                  </div>
+                  <div class="timer-btns">
+                    <button class="t-pill green" id="btn-timer-toggle">暂停</button>
+                    <button class="t-pill" id="btn-timer-reset">重置 25:00</button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- PANE 4: CLIPBOARD -->
+              <div class="pane" data-panel="clipboard">
+                <div class="clip-grid">
+                  <button class="clip-card" data-copy="cargo tauri dev">
+                    <div class="clip-code">cargo tauri dev --features macos-private-api</div>
+                    <div class="clip-meta">终端命令 · 刚刚</div>
+                  </button>
+                  <button class="clip-card" data-copy="https://github.com/haojiesongedu-lgtm">
+                    <div class="clip-code">https://github.com/haojiesongedu-lgtm</div>
+                    <div class="clip-meta">链接 · 2 分钟前</div>
+                  </button>
+                  <button class="clip-card" data-copy="haojiesong.edu@gmail.com">
+                    <div class="clip-code">haojiesong.edu@gmail.com</div>
+                    <div class="clip-meta">纯文本 · 8 分钟前</div>
+                  </button>
+                </div>
+              </div>
+
+              <!-- PANE 5: AI AGENTS -->
+              <div class="pane" data-panel="agents">
+                <div class="ai-grid">
+                  <div class="ai-card">
+                    <div class="ai-head"><span>gpt-coder · Codex</span><span class="ai-badge run">运行中</span></div>
+                    <div class="ai-desc">正在构建 OmniIsland v0.1 三端窗口适配层与基础卡片…</div>
+                    <div class="ai-actions"><button class="ai-btn" data-copy="打开终端查看">查看日志</button></div>
+                  </div>
+                  <div class="ai-card">
+                    <div class="ai-head"><span>Halyard · 本地多 BOT</span><span class="ai-badge wait">待审批</span></div>
+                    <div class="ai-desc">v0.2 扩展槽位：支持直接在灵动岛上点击允许或拒绝操作。</div>
+                    <div class="ai-actions">
+                      <button class="ai-btn allow" data-copy="已允许执行">允许</button>
+                      <button class="ai-btn" data-copy="已拒绝">拒绝</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right Concave Inverted Ear -->
+      <svg class="notch-ear" viewBox="0 0 16 16" fill="none">
+        <path d="M16 0H0V16C0 7.163 7.163 0 16 0Z" fill="#000000"/>
+      </svg>
+    </div>
+
+    <div class="toast" id="toast">已复制</div>
+
+    <!-- Bottom Interactive Controls -->
+    <div class="demo-dock">
+      <div class="dock-group">
+        <button class="dock-btn active" data-mode="expanded">展开中心</button>
+        <button class="dock-btn" data-mode="compact-music">收起 · 音乐</button>
+        <button class="dock-btn" data-mode="compact-timer">收起 · 实时计时</button>
+        <button class="dock-btn" data-mode="hud">系统 HUD</button>
+      </div>
+      <span class="dock-sep"></span>
+      <div class="dock-group">
+        <button class="dock-btn active" data-trigger="hover">悬停展开（BrimDeck 默认）</button>
+        <button class="dock-btn" data-trigger="click">点击展开</button>
+        <button class="dock-btn" data-trigger="passthrough">鼠标穿透</button>
+      </div>
+      <span class="dock-sep"></span>
+      <div class="dock-group">
+        <button class="dock-btn active" data-os="macos">macOS 刘海</button>
+        <button class="dock-btn" data-os="windows">Windows 11</button>
+        <button class="dock-btn" data-os="linux">Linux</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const island = document.getElementById('island');
+    const desktop = document.getElementById('desktop');
+    const toast = document.getElementById('toast');
+    let playing = true;
+    let timerRunning = true;
+    let sec = 9 * 60 + 55;
+    let triggerMode = 'hover'; // 'hover' | 'click' | 'passthrough'
+    let lastCompactMode = 'compact-music';
+    let hoverOpenTimer = null;
+    let hoverCloseTimer = null;
+
+    function showToast(msg) {
+      toast.textContent = msg;
+      toast.classList.add('show');
+      clearTimeout(toast._t);
+      toast._t = setTimeout(() => toast.classList.remove('show'), 1600);
+    }
+
+    function setMode(mode) {
+      if (mode === 'compact-music' || mode === 'compact-timer') lastCompactMode = mode;
+      island.className = `island ${mode}`;
+      document.querySelectorAll('[data-mode]').forEach(b => b.classList.toggle('active', b.dataset.mode === mode));
+    }
+
+    document.querySelectorAll('[data-mode]').forEach(b => b.addEventListener('click', () => setMode(b.dataset.mode)));
+    document.querySelectorAll('[data-trigger]').forEach(b => b.addEventListener('click', () => {
+      triggerMode = b.dataset.trigger;
+      document.querySelectorAll('[data-trigger]').forEach(x => x.classList.toggle('active', x === b));
+      if (triggerMode === 'passthrough') {
+        setMode(lastCompactMode);
+        showToast('已开启鼠标穿透：悬停与点击均穿过灵动岛，仅快捷键可展开');
+      } else {
+        showToast(triggerMode === 'hover' ? '悬停展开模式：移入胶囊展开，移出自动收起' : '点击展开模式：点击胶囊展开，点击外部或按 Esc 收起');
+      }
+    }));
+
+    // BrimDeck-style hover expand (150ms dwell) + leave collapse (260ms grace)
+    island.addEventListener('mouseenter', () => {
+      clearTimeout(hoverCloseTimer);
+      if (triggerMode !== 'hover') return;
+      if (!island.classList.contains('expanded')) {
+        hoverOpenTimer = setTimeout(() => setMode('expanded'), 150);
+      }
+    });
+    island.addEventListener('mouseleave', () => {
+      clearTimeout(hoverOpenTimer);
+      if (triggerMode !== 'hover') return;
+      if (island.classList.contains('expanded')) {
+        hoverCloseTimer = setTimeout(() => setMode(lastCompactMode), 260);
+      }
+    });
+
+    // Click outside or Escape collapses immediately
+    desktop.addEventListener('click', (e) => {
+      if (e.target.closest('.island') || e.target.closest('.demo-dock')) return;
+      if (island.classList.contains('expanded')) setMode(lastCompactMode);
+    });
+    window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && island.classList.contains('expanded')) setMode(lastCompactMode);
+    });
+
+    document.querySelectorAll('[data-os]').forEach(b => b.addEventListener('click', () => {
+      desktop.dataset.os = b.dataset.os;
+      document.querySelectorAll('[data-os]').forEach(x => x.classList.toggle('active', x === b));
+    }));
+
+    document.getElementById('layer-compact-music').addEventListener('click', () => {
+      if (triggerMode !== 'passthrough') setMode('expanded');
+    });
+    document.getElementById('layer-compact-timer').addEventListener('click', (e) => {
+      if (e.target.closest('button') || triggerMode === 'passthrough') return;
+      setMode('expanded');
+    });
+    document.getElementById('btn-collapse-icon').addEventListener('click', () => setMode(lastCompactMode));
+
+    document.getElementById('nav-icons').addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-pane]');
+      if (!btn) return;
+      const pane = btn.dataset.pane;
+      document.querySelectorAll('#nav-icons .top-icon-btn').forEach(b => b.classList.toggle('active', b === btn));
+      document.querySelectorAll('.pane').forEach(p => p.classList.toggle('active', p.dataset.panel === pane));
+    });
+
+    document.getElementById('btn-play').addEventListener('click', () => {
+      playing = !playing;
+      document.getElementById('compact-eq').classList.toggle('paused', !playing);
+      document.getElementById('play-svg').innerHTML = playing
+        ? '<rect x="6" y="4" width="4" height="16" rx="1.2"/><rect x="14" y="4" width="4" height="16" rx="1.2"/>'
+        : '<polygon points="6 4 20 12 6 20 6 4"/>';
+    });
+    document.getElementById('btn-prev').addEventListener('click', () => showToast('上一曲'));
+    document.getElementById('btn-next').addEventListener('click', () => showToast('下一曲'));
+
+    document.getElementById('btn-sim-drop').addEventListener('click', () => showToast('已暂存新文件到中转架'));
+    document.querySelectorAll('[data-copy]').forEach(el => el.addEventListener('click', () => showToast(`已执行：${el.dataset.copy}`)));
+
+    function fmt(s) {
+      const m = Math.floor(s / 60);
+      const r = String(s % 60).padStart(2, '0');
+      return `${m}:${r}`;
+    }
+    setInterval(() => {
+      if (!timerRunning || sec <= 0) return;
+      sec--;
+      document.getElementById('live-timer-num').textContent = fmt(sec);
+      document.getElementById('timer-big').textContent = fmt(sec).padStart(5, '0');
+    }, 1000);
+
+    const toggleTimer = () => {
+      timerRunning = !timerRunning;
+      document.getElementById('btn-timer-toggle').textContent = timerRunning ? '暂停' : '继续';
+    };
+    document.getElementById('btn-timer-toggle').addEventListener('click', toggleTimer);
+    document.getElementById('micro-pause').addEventListener('click', toggleTimer);
+    document.getElementById('micro-stop').addEventListener('click', () => { timerRunning = false; setMode('compact-music'); showToast('计时已结束'); });
+    document.getElementById('btn-timer-reset').addEventListener('click', () => {
+      sec = 25 * 60;
+      document.getElementById('live-timer-num').textContent = '25:00';
+      document.getElementById('timer-big').textContent = '25:00';
+      showToast('已重置为 25:00');
+    });
+  </script>
+</body>
+</html>

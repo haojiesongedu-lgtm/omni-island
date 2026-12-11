@@ -1,0 +1,153 @@
+import { invoke } from '@tauri-apps/api/core'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
+import { artworkAccent, DEFAULT_ACCENT } from '../artwork'
+import { Icon } from '../icons'
+import { message, native } from '../native'
+import type { MediaAction, MediaSession } from '../native'
+
+export function useMedia() {
+  const [connected, setConnected] = useState(false)
+  const [session, setSession] = useState<MediaSession | null>(null)
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(false)
+  const [cover, setCover] = useState<{ key: string; art: string } | null>(null)
+  const [accent, setAccent] = useState(DEFAULT_ACCENT)
+  const [controlling, setControlling] = useState(false)
+  const generation = useRef(0)
+
+  useEffect(() => {
+    if (!connected || !native) return
+    const version = ++generation.current
+    let poll: number | undefined
+    async function refresh() {
+      try {
+        const result = await invoke<MediaSession | null>('media_snapshot')
+        if (generation.current !== version) return
+        setSession(result)
+        setError('')
+      } catch (error) {
+        if (generation.current === version) {
+          setSession(null)
+          setError(message(error))
+        }
+      } finally {
+        if (generation.current === version) {
+          setLoading(false)
+          poll = window.setTimeout(() => void refresh(), 2000)
+        }
+      }
+    }
+    void refresh()
+    return () => {
+      ++generation.current
+      window.clearTimeout(poll)
+    }
+  }, [connected])
+
+  const id = session?.id
+  const coverKey = session && JSON.stringify([session.id, session.title, session.artist])
+  useEffect(() => {
+    if (!id || !coverKey) return
+    let cancelled = false
+    void invoke<string | null>('media_artwork', { id }).then(art => {
+      if (!cancelled) setCover(art ? { key: coverKey, art } : null)
+    }).catch(() => {})
+    return () => { cancelled = true }
+  }, [id, coverKey])
+
+  const artwork = cover?.key === coverKey ? cover?.art : undefined
+  useEffect(() => {
+    setAccent(DEFAULT_ACCENT)
+    if (!artwork) return
+    const image = new Image()
+    image.onload = () => {
+      const canvas = document.createElement('canvas')
+      canvas.width = canvas.height = 24
+      const context = canvas.getContext('2d', { willReadFrequently: true })
+      if (!context) return
+      context.drawImage(image, 0, 0, 24, 24)
+      setAccent(artworkAccent(context.getImageData(0, 0, 24, 24).data))
+    }
+    image.src = artwork
+    return () => { image.onload = null }
+  }, [artwork])
+
+  function connect() {
+    setLoading(native)
+    setError(native ? '' : '请在桌面应用中连接播放器')
+    setConnected(true)
+  }
+
+  function disconnect() {
+    ++generation.current
+    setConnected(false)
+    setSession(null)
+    setCover(null)
+    setError('')
+  }
+
+  const control = useCallback(async (action: MediaAction) => {
+    if (!session || controlling) return
+    const version = generation.current
+    setControlling(true)
+    try {
+      await invoke('media_control', { id: session.id, action })
+    } catch (error) {
+      if (generation.current === version) setError(message(error))
+    } finally {
+      setControlling(false)
+    }
+  }, [session, controlling])
+  return { connected, session, loading, controlling, error, connect, disconnect, control, artwork, accent }
+}
+
+export function Equalizer({ playing }: { playing: boolean }) {
+  return <span className={playing ? 'eq' : 'eq paused'} aria-hidden="true"><i /><i /><i /><i /></span>
+}
+
+function time(seconds: number | null) {
+  if (seconds === null || !Number.isFinite(seconds) || seconds < 0) return '–:––'
+  return `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`
+}
+
+export function MediaCard({ media, companion }: { media: ReturnType<typeof useMedia>; companion?: ReactNode }) {
+  const { session, error, connected, loading, controlling, connect, disconnect, control, artwork } = media
+  const fraction = session?.duration && session.seconds !== null
+    ? Math.max(0, Math.min(100, 100 * session.seconds / session.duration))
+    : 0
+
+  return <div className="home-split">
+    <div className="media-hero">
+      <div className="artwork-wrap">
+        {artwork ? <img src={artwork} className="artwork" alt="当前曲目封面" /> :
+          <div className="artwork cover-empty" aria-label="暂无封面"><Icon name="music" size={34} /></div>}
+        {session && <button className="source-badge" onClick={disconnect}
+          title={`${session.source} · 断开媒体`} aria-label={`断开媒体源 ${session.source}`}>
+          <Icon name="music" size={14} />
+        </button>}
+      </div>
+      <div className="media-col">
+        {!session ? <>
+          <div className="track-title">{loading ? '正在查找播放器' : '暂无媒体会话'}</div>
+          <p className="media-hint">{error || (connected ? '在支持的播放器中播放曲目。' : '连接本机播放器以控制播放。')}</p>
+          <button className="pill-btn media-connect" onClick={connected ? disconnect : connect}>{connected ? '断开媒体' : '连接媒体'}</button>
+        </> : <>
+          <div className="track-header"><div className="track-title" title={session.title}>{session.title}</div><Equalizer playing={session.playing} /></div>
+          <div className="track-artist" title={`${session.artist} · ${session.source}`}>{session.artist || '未知艺人'} <span className="media-source-text">· {session.source}</span></div>
+          <div className="scrubber" aria-label="播放进度">
+            <span className="prog-track"><span style={{ width: `${fraction}%` }} /></span>
+            <span className="scrubber-times"><span>{time(session.seconds)}</span><span>{time(session.duration)}</span></span>
+          </div>
+          <div className="media-controls">
+            <button className="ctrl-btn" aria-label="上一曲" disabled={controlling || !session.previous} onClick={() => void control('previous')}><Icon name="previous" size={18} /></button>
+            <button className="ctrl-btn" aria-label={session.playing ? '暂停播放' : '播放'} disabled={controlling || !session.toggle} onClick={() => void control('toggle')}><Icon name={session.playing ? 'pause' : 'play'} size={22} /></button>
+            <button className="ctrl-btn" aria-label="下一曲" disabled={controlling || !session.next} onClick={() => void control('next')}><Icon name="next" size={18} /></button>
+          </div>
+          {error && <div className="media-error" role="status">{error}</div>}
+        </>}
+      </div>
+    </div>
+    <div className="home-companion">{companion}</div>
+  </div>
+}

@@ -1,0 +1,5 @@
+OmniIsland visible window count: 1
+X=389.0 Y=0.0 width=692.0 height=226.0 layer=25
+OmniIsland foreground: true
+QA witness foreground: false
+display logical 1470.0×956.0, scale 2.0, safe top 32.0
