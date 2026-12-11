@@ -2,11 +2,12 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { CSSProperties, KeyboardEvent } from 'react'
+import type { CSSProperties, KeyboardEvent, WheelEvent } from 'react'
 import { Ear, Icon } from './icons'
 import type { IconName } from './icons'
 import {
   createDwell,
+  createWheelPager,
   hoverDelay,
   initialPreferences,
   parsePreferences,
@@ -391,6 +392,49 @@ export function App() {
     }
   }
 
+  function stepCard(delta: -1 | 1) {
+    if (cards.length <= 1) return
+    const index = cards.findIndex(card => card.id === selected)
+    const nextIndex = (Math.max(0, index) + delta + cards.length) % cards.length
+    const nextCard = cards[nextIndex]
+    if (nextCard) setSelected(nextCard.id)
+  }
+
+  const latestWheel = useRef(stepCard)
+  latestWheel.current = stepCard
+  const wheelPager = useMemo(() => createWheelPager(delta => latestWheel.current(delta)), [])
+
+  function hasScrollableRoom(target: EventTarget | null, dx: number, dy: number): boolean {
+    let node = target instanceof HTMLElement ? target : null
+    const vertical = Math.abs(dy) >= Math.abs(dx)
+    while (node && node !== island.current) {
+      if (vertical && node.scrollHeight > node.clientHeight + 2) {
+        const overflowY = getComputedStyle(node).overflowY
+        if (overflowY === 'auto' || overflowY === 'scroll') {
+          if ((dy < 0 && node.scrollTop > 1) || (dy > 0 && node.scrollTop + node.clientHeight < node.scrollHeight - 1)) {
+            return true
+          }
+        }
+      } else if (!vertical && node.scrollWidth > node.clientWidth + 2) {
+        const overflowX = getComputedStyle(node).overflowX
+        if (overflowX === 'auto' || overflowX === 'scroll') {
+          if ((dx < 0 && node.scrollLeft > 1) || (dx > 0 && node.scrollLeft + node.clientWidth < node.scrollWidth - 1)) {
+            return true
+          }
+        }
+      }
+      node = node.parentElement
+    }
+    return false
+  }
+
+  function onWheel(event: WheelEvent<HTMLDivElement>) {
+    if (!expanded || editingCalendar || picking || dragging) return
+    if (hasScrollableRoom(event.target, event.deltaX, event.deltaY)) return
+    const moved = wheelPager(event.deltaX, event.deltaY)
+    if (moved !== 0) event.preventDefault()
+  }
+
   function onTabKey(event: KeyboardEvent<HTMLButtonElement>, index: number) {
     const offset = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0
     if (offset === 0) return
@@ -435,7 +479,7 @@ export function App() {
     data-notch={notchWidth > 0} data-wide-notch={notchWidth > 160}
     style={{ '--accent': media.accent } as CSSProperties} onKeyDown={onKeyDown}>
     <Ear side="left" />
-    <div className={`island ${capsule}`} ref={island} onPointerEnter={() => handlePointer('enter')} onPointerLeave={() => handlePointer('leave')}>
+    <div className={`island ${capsule}`} ref={island} onWheel={onWheel} onPointerEnter={() => handlePointer('enter')} onPointerLeave={() => handlePointer('leave')}>
       <button ref={compact} className="compact-view compact-expand" tabIndex={layout === 'compact' ? 0 : -1}
         aria-hidden={layout !== 'compact'} disabled={passthrough && layout === 'compact'} aria-label="展开 OmniIsland"
         title={platformLabels[mode]} onClick={() => {

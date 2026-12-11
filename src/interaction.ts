@@ -174,3 +174,42 @@ export function createDwell(callback: (phase: 'enter' | 'leave') => void) {
     },
   }
 }
+
+export const WHEEL_THRESHOLD = 42
+export const WHEEL_COOLDOWN_MS = 320
+export const WHEEL_GAP_MS = 180
+
+export function createWheelPager(
+  onStep: (delta: -1 | 1) => void,
+  nowFn: () => number = () => Date.now(),
+) {
+  let accum = 0
+  let lastEventAt = 0
+  let cooldownUntil = 0
+
+  return function handleWheel(dx: number, dy: number): -1 | 1 | 0 {
+    const dominant = Math.abs(dy) >= Math.abs(dx) ? dy : dx
+    if (!Number.isFinite(dominant) || Math.abs(dominant) < 1) return 0
+
+    const now = nowFn()
+    if (now < cooldownUntil) {
+      accum = 0
+      lastEventAt = now
+      return 0
+    }
+    if (now - lastEventAt > WHEEL_GAP_MS || (accum !== 0 && Math.sign(dominant) !== Math.sign(accum))) {
+      accum = 0
+    }
+    lastEventAt = now
+    accum += dominant
+
+    if (Math.abs(accum) >= WHEEL_THRESHOLD) {
+      const dir: -1 | 1 = accum > 0 ? 1 : -1
+      accum = 0
+      cooldownUntil = now + WHEEL_COOLDOWN_MS
+      onStep(dir)
+      return dir
+    }
+    return 0
+  }
+}

@@ -3,6 +3,7 @@ import { artworkAccent, DEFAULT_ACCENT } from './artwork'
 import { defineCards } from './cards/types'
 import {
   createDwell,
+  createWheelPager,
   HOVER_CLOSE_MS,
   HOVER_OPEN_MS,
   hoverDelay,
@@ -10,6 +11,8 @@ import {
   moveCardOrder,
   parsePreferences,
   visibleCardIds,
+  WHEEL_COOLDOWN_MS,
+  WHEEL_THRESHOLD,
 } from './interaction'
 import { addPaths, fileName, SHELF_CAPACITY } from './shelf'
 
@@ -75,6 +78,27 @@ describe('hover, preferences, and page editor policy', () => {
     }))
     expect(parsed.enabledCards.media).toBe(true)
     expect(visibleCardIds(parsed, false)).toEqual(['media'])
+  })
+
+  it('accumulates wheel/trackpad swipes cleanly with cooldown to flip one page at a time', () => {
+    let now = 1000
+    const steps: Array<-1 | 1> = []
+    const pager = createWheelPager(dir => steps.push(dir), () => now)
+
+    expect(pager(0, 18)).toBe(0)
+    now += 20
+    expect(pager(0, 26)).toBe(1) // crosses threshold -> flip next
+    expect(steps).toEqual([1])
+
+    // Inertia tail during cooldown is ignored
+    now += 40
+    expect(pager(0, 80)).toBe(0)
+    expect(steps).toEqual([1])
+
+    // After cooldown, opposite swipe flips backward
+    now += WHEEL_COOLDOWN_MS
+    expect(pager(0, -WHEEL_THRESHOLD)).toBe(-1)
+    expect(steps).toEqual([1, -1])
   })
 })
 
