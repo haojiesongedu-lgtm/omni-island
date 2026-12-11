@@ -87,7 +87,7 @@ impl Shape {
             && self.width >= 1.0
             && self.height >= 1.0
             && self.x + self.width <= 693.0
-            && self.y + self.height <= 227.0
+            && self.y + self.height <= 267.0
             && self.top_radius + self.bottom_radius <= self.height + 0.01
             && self.top_radius.max(self.bottom_radius) * 2.0 <= self.width + 0.01
     }
@@ -148,7 +148,7 @@ pub fn fit(window: &WebviewWindow) -> f64 {
         .map(|monitor| f64::from(monitor.work_area().size.width) / monitor.scale_factor())
         .unwrap_or(692.0)
         .clamp(260.0, 692.0);
-    let _ = window.set_size(tauri::LogicalSize::new(width, 226.0));
+    let _ = window.set_size(tauri::LogicalSize::new(width, 266.0));
     width
 }
 

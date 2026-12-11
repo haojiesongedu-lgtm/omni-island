@@ -48,6 +48,6 @@ export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
 
 export function Ear({ side }: { side: 'left' | 'right' }) {
   return <svg className={`notch-ear ${side}`} viewBox="0 0 16 16" aria-hidden="true">
-    <path d="M0 0H16V16C16 7.163 8.837 0 0 0Z" fill="#000" />
+    <path d="M0 0H16V16C16 7.163 8.837 0 0 0Z" fill="var(--black)" />
   </svg>
 }

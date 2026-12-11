@@ -1,4 +1,7 @@
 use serde::{Deserialize, Serialize};
+use tauri::AppHandle;
+#[cfg(not(target_os = "macos"))]
+use tauri::Manager;
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -44,19 +47,19 @@ mod imp {
         serde_json::from_str(&text).map_err(|e| format!("解析 macOS 日历数据失败: {e}"))
     }
 
-    pub fn available() -> bool {
-        true
-    }
-
-    pub fn status(days: u32) -> Result<serde_json::Value, String> {
-        unsafe { take_json(omni_cal_status_json(days as c_int)) }
+    pub fn status(_app: &AppHandle, days: u32) -> Result<serde_json::Value, String> {
+        let mut val = unsafe { take_json(omni_cal_status_json(days as c_int)) }?;
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert("nativeSync".into(), serde_json::Value::Bool(true));
+        }
+        Ok(val)
     }
 
     pub fn request_access() -> Result<serde_json::Value, String> {
         unsafe { take_json(omni_cal_request_access_json()) }
     }
 
-    pub fn upsert(payload: CalendarUpsertPayload) -> Result<CalendarActionResult, String> {
+    pub fn upsert(_app: &AppHandle, payload: CalendarUpsertPayload) -> Result<CalendarActionResult, String> {
         let json = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
         let cstr = CString::new(json).map_err(|_| "日程内容包含非法字符".to_string())?;
         let value = unsafe { take_json(omni_cal_upsert_event_json(cstr.as_ptr())) }?;
@@ -67,7 +70,7 @@ mod imp {
         })
     }
 
-    pub fn delete(id: &str) -> Result<CalendarActionResult, String> {
+    pub fn delete(_app: &AppHandle, id: &str) -> Result<CalendarActionResult, String> {
         let cstr = CString::new(id).map_err(|_| "日程 ID 非法".to_string())?;
         let value = unsafe { take_json(omni_cal_delete_event_json(cstr.as_ptr())) }?;
         Ok(CalendarActionResult {
@@ -81,45 +84,142 @@ mod imp {
 #[cfg(not(target_os = "macos"))]
 mod imp {
     use super::*;
+    use std::fs;
+    use std::path::PathBuf;
 
-    pub fn available() -> bool {
-        false
+    #[derive(Debug, Clone, Deserialize, Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct StoredEvent {
+        id: String,
+        title: String,
+        notes: String,
+        location: String,
+        calendar_id: String,
+        calendar_title: String,
+        calendar_color: String,
+        writable: bool,
+        all_day: bool,
+        start_ms: f64,
+        end_ms: f64,
     }
 
-    pub fn status(_days: u32) -> Result<serde_json::Value, String> {
+    fn store_path(app: &AppHandle) -> Result<PathBuf, String> {
+        let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        Ok(dir.join("calendar_events.json"))
+    }
+
+    fn load_events(app: &AppHandle) -> Vec<StoredEvent> {
+        let Ok(path) = store_path(app) else {
+            return Vec::new();
+        };
+        let Ok(raw) = fs::read_to_string(path) else {
+            return Vec::new();
+        };
+        serde_json::from_str(&raw).unwrap_or_default()
+    }
+
+    fn save_events(app: &AppHandle, events: &[StoredEvent]) -> Result<(), String> {
+        let path = store_path(app)?;
+        let json = serde_json::to_string_pretty(events).map_err(|e| e.to_string())?;
+        fs::write(path, json).map_err(|e| e.to_string())
+    }
+
+    pub fn status(app: &AppHandle, _days: u32) -> Result<serde_json::Value, String> {
+        let mut events = load_events(app);
+        events.sort_by(|a, b| a.start_ms.partial_cmp(&b.start_ms).unwrap_or(std::cmp::Ordering::Equal));
         Ok(serde_json::json!({
-            "available": false,
-            "permission": "unsupported",
-            "calendars": [],
-            "events": []
+            "available": true,
+            "nativeSync": false,
+            "permission": "authorized",
+            "calendars": [{
+                "id": "local",
+                "title": "本地日程",
+                "writable": true,
+                "isDefault": true,
+                "color": "#38bdf8"
+            }],
+            "events": events
         }))
     }
 
     pub fn request_access() -> Result<serde_json::Value, String> {
-        Ok(serde_json::json!({
-            "granted": false,
-            "error": "仅 macOS 支持同步系统日历"
-        }))
+        Ok(serde_json::json!({ "granted": true }))
     }
 
-    pub fn upsert(_payload: CalendarUpsertPayload) -> Result<CalendarActionResult, String> {
-        Err("仅 macOS 支持编辑系统日历".into())
+    pub fn upsert(app: &AppHandle, payload: CalendarUpsertPayload) -> Result<CalendarActionResult, String> {
+        let title = payload.title.trim().to_string();
+        if title.is_empty() {
+            return Ok(CalendarActionResult {
+                ok: false,
+                id: None,
+                error: Some("日程标题不能为空".into()),
+            });
+        }
+        let mut events = load_events(app);
+        let id = payload.id.filter(|s| !s.is_empty()).unwrap_or_else(|| {
+            format!("local-{}", chrono::Utc::now().timestamp_micros())
+        });
+        let end_ms = if payload.end_ms <= payload.start_ms {
+            payload.start_ms + 3_600_000.0
+        } else {
+            payload.end_ms
+        };
+        let record = StoredEvent {
+            id: id.clone(),
+            title,
+            notes: payload.notes.unwrap_or_default(),
+            location: payload.location.unwrap_or_default(),
+            calendar_id: "local".into(),
+            calendar_title: "本地日程".into(),
+            calendar_color: "#38bdf8".into(),
+            writable: true,
+            all_day: payload.all_day,
+            start_ms: payload.start_ms,
+            end_ms,
+        };
+        if let Some(existing) = events.iter_mut().find(|e| e.id == id) {
+            *existing = record;
+        } else {
+            events.push(record);
+        }
+        save_events(app, &events)?;
+        Ok(CalendarActionResult {
+            ok: true,
+            id: Some(id),
+            error: None,
+        })
     }
 
-    pub fn delete(_id: &str) -> Result<CalendarActionResult, String> {
-        Err("仅 macOS 支持删除系统日历".into())
+    pub fn delete(app: &AppHandle, id: &str) -> Result<CalendarActionResult, String> {
+        let mut events = load_events(app);
+        let before = events.len();
+        events.retain(|e| e.id != id);
+        if events.len() == before {
+            return Ok(CalendarActionResult {
+                ok: false,
+                id: None,
+                error: Some("日程不存在".into()),
+            });
+        }
+        save_events(app, &events)?;
+        Ok(CalendarActionResult {
+            ok: true,
+            id: None,
+            error: None,
+        })
     }
 }
 
 #[tauri::command]
 pub fn calendar_available() -> bool {
-    imp::available()
+    true
 }
 
 #[tauri::command]
-pub async fn calendar_status(days: Option<u32>) -> Result<serde_json::Value, String> {
-    let d = days.unwrap_or(3).clamp(1, 30);
-    tauri::async_runtime::spawn_blocking(move || imp::status(d))
+pub async fn calendar_status(app: AppHandle, days: Option<u32>) -> Result<serde_json::Value, String> {
+    let d = days.unwrap_or(45).clamp(1, 90);
+    tauri::async_runtime::spawn_blocking(move || imp::status(&app, d))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -132,15 +232,18 @@ pub async fn calendar_request_access() -> Result<serde_json::Value, String> {
 }
 
 #[tauri::command]
-pub async fn calendar_upsert_event(payload: CalendarUpsertPayload) -> Result<CalendarActionResult, String> {
-    tauri::async_runtime::spawn_blocking(move || imp::upsert(payload))
+pub async fn calendar_upsert_event(
+    app: AppHandle,
+    payload: CalendarUpsertPayload,
+) -> Result<CalendarActionResult, String> {
+    tauri::async_runtime::spawn_blocking(move || imp::upsert(&app, payload))
         .await
         .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub async fn calendar_delete_event(id: String) -> Result<CalendarActionResult, String> {
-    tauri::async_runtime::spawn_blocking(move || imp::delete(&id))
+pub async fn calendar_delete_event(app: AppHandle, id: String) -> Result<CalendarActionResult, String> {
+    tauri::async_runtime::spawn_blocking(move || imp::delete(&app, &id))
         .await
         .map_err(|e| e.to_string())?
 }

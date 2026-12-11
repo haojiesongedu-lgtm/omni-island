@@ -37,6 +37,7 @@ export interface PlatformInfo {
   version: string
   autostartSupported: boolean
   calendarSupported: boolean
+  calendarNativeSync: boolean
   trayAvailable: boolean
 }
 
@@ -44,6 +45,22 @@ export interface HourlySlot {
   time: string
   tempC: number
   code: number
+  precipProb: number
+}
+
+export interface DailySlot {
+  date: string
+  code: number
+  condition: string
+  highC: number
+  lowC: number
+}
+
+export interface WeatherCityCandidate {
+  name: string
+  region: string
+  latitude: number
+  longitude: number
 }
 
 export interface WeatherSnapshot {
@@ -56,7 +73,15 @@ export interface WeatherSnapshot {
   lowC: number
   humidity: number
   windKmh: number
+  windDir: string
+  pressureHpa: number
+  aqi: number | null
+  uvIndex: number | null
+  sunrise: string
+  sunset: string
+  precipHint: string
   hourly: HourlySlot[]
+  daily: DailySlot[]
   updatedAt: number
 }
 
@@ -84,6 +109,7 @@ export interface CalendarEventItem {
 
 export interface CalendarStatus {
   available: boolean
+  nativeSync?: boolean
   permission: 'authorized' | 'not_determined' | 'denied' | 'restricted' | 'write_only' | 'unsupported'
   calendars: CalendarSource[]
   events: CalendarEventItem[]

@@ -50,6 +50,7 @@ struct PlatformInfo {
     version: String,
     autostart_supported: bool,
     calendar_supported: bool,
+    calendar_native_sync: bool,
     tray_available: bool,
 }
 
@@ -82,7 +83,8 @@ fn app_platform_info(app: AppHandle) -> PlatformInfo {
         arch: std::env::consts::ARCH,
         version: app.package_info().version.to_string(),
         autostart_supported: cfg!(any(target_os = "windows", target_os = "linux")),
-        calendar_supported: cfg!(target_os = "macos"),
+        calendar_supported: true,
+        calendar_native_sync: cfg!(target_os = "macos"),
         tray_available,
     }
 }
@@ -181,30 +183,34 @@ fn open_settings_window(app: &AppHandle, tab: Option<&str>) {
         if let Some(tab) = tab {
             let _ = win.emit("settings-tab", tab);
         }
-        return;
+    } else {
+        let url = match tab {
+            Some(tab) => format!("index.html?view=settings&tab={tab}"),
+            None => "index.html?view=settings".to_string(),
+        };
+        if let Ok(win) = WebviewWindowBuilder::new(app, "settings", WebviewUrl::App(url.into()))
+            .title("OmniIsland 偏好设置")
+            .inner_size(860.0, 600.0)
+            .min_inner_size(720.0, 500.0)
+            .resizable(true)
+            .center()
+            .build()
+        {
+            let hidden = win.clone();
+            win.on_window_event(move |event| {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = hidden.hide();
+                }
+            });
+            let _ = win.show();
+            let _ = win.set_focus();
+        }
     }
 
-    let url = match tab {
-        Some(tab) => format!("index.html?view=settings&tab={tab}"),
-        None => "index.html?view=settings".to_string(),
-    };
-    if let Ok(win) = WebviewWindowBuilder::new(app, "settings", WebviewUrl::App(url.into()))
-        .title("OmniIsland 偏好设置与页面编辑")
-        .inner_size(840.0, 580.0)
-        .min_inner_size(700.0, 480.0)
-        .resizable(true)
-        .center()
-        .build()
-    {
-        let hidden = win.clone();
-        win.on_window_event(move |event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = hidden.hide();
-            }
-        });
-        let _ = win.show();
-        let _ = win.set_focus();
+    if let Some(main_win) = app.get_webview_window("main") {
+        interaction::release(&main_win);
+        let _ = main_win.emit("island-request", "close");
     }
 }
 
@@ -370,6 +376,7 @@ fn main() {
             clipboard::clipboard_restore,
             clipboard::shelf_copy_path,
             weather::weather_fetch,
+            weather::weather_search_city,
             calendar::calendar_available,
             calendar::calendar_status,
             calendar::calendar_request_access,

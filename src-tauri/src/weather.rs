@@ -7,6 +7,26 @@ pub struct HourlySlot {
     pub time: String,
     pub temp_c: f64,
     pub code: i32,
+    pub precip_prob: i32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DailySlot {
+    pub date: String,
+    pub code: i32,
+    pub condition: String,
+    pub high_c: f64,
+    pub low_c: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WeatherCityCandidate {
+    pub name: String,
+    pub region: String,
+    pub latitude: f64,
+    pub longitude: f64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -21,7 +41,15 @@ pub struct WeatherSnapshot {
     pub low_c: f64,
     pub humidity: i32,
     pub wind_kmh: f64,
+    pub wind_dir: String,
+    pub pressure_hpa: i32,
+    pub aqi: Option<i32>,
+    pub uv_index: Option<f64>,
+    pub sunrise: String,
+    pub sunset: String,
+    pub precip_hint: String,
     pub hourly: Vec<HourlySlot>,
+    pub daily: Vec<DailySlot>,
     pub updated_at: i64,
 }
 
@@ -44,6 +72,12 @@ pub fn describe_wmo(code: i32) -> &'static str {
     }
 }
 
+pub fn wind_compass(deg: f64) -> &'static str {
+    let dirs = ["北", "东北", "东", "东南", "南", "西南", "西", "西北"];
+    let idx = (((deg % 360.0) + 360.0) % 360.0 / 45.0).round() as usize % 8;
+    dirs[idx]
+}
+
 #[derive(serde::Deserialize)]
 struct IpGeo {
     city: Option<String>,
@@ -60,6 +94,7 @@ struct GeoSearch {
 struct GeoItem {
     name: String,
     admin1: Option<String>,
+    country: Option<String>,
     latitude: f64,
     longitude: f64,
 }
@@ -78,12 +113,18 @@ struct ForecastCurrent {
     apparent_temperature: f64,
     weather_code: i32,
     wind_speed_10m: f64,
+    wind_direction_10m: Option<f64>,
+    pressure_msl: Option<f64>,
 }
 
 #[derive(serde::Deserialize)]
 struct ForecastDaily {
+    time: Vec<String>,
+    weather_code: Vec<i32>,
     temperature_2m_max: Vec<f64>,
     temperature_2m_min: Vec<f64>,
+    sunrise: Option<Vec<String>>,
+    sunset: Option<Vec<String>>,
 }
 
 #[derive(serde::Deserialize)]
@@ -91,6 +132,18 @@ struct ForecastHourly {
     time: Vec<String>,
     temperature_2m: Vec<f64>,
     weather_code: Vec<i32>,
+    precipitation_probability: Option<Vec<i32>>,
+}
+
+#[derive(serde::Deserialize)]
+struct AirQualityResp {
+    current: Option<AirQualityCurrent>,
+}
+
+#[derive(serde::Deserialize)]
+struct AirQualityCurrent {
+    european_aqi: Option<f64>,
+    uv_index: Option<f64>,
 }
 
 async fn resolve_location(client: &reqwest::Client, city: &str) -> Result<(String, f64, f64), String> {
@@ -110,7 +163,7 @@ async fn resolve_location(client: &reqwest::Client, city: &str) -> Result<(Strin
                 }
             }
         }
-        return Err("自动定位失败，请在设置中指定城市名称".into());
+        return Err("自动定位失败，请在天气栏添加城市".into());
     }
 
     let resp = client
@@ -119,10 +172,7 @@ async fn resolve_location(client: &reqwest::Client, city: &str) -> Result<(Strin
         .send()
         .await
         .map_err(|_| "无法连接地理编码服务，请检查网络".to_string())?;
-    let parsed: GeoSearch = resp
-        .json()
-        .await
-        .map_err(|_| "城市解析失败".to_string())?;
+    let parsed: GeoSearch = resp.json().await.map_err(|_| "城市解析失败".to_string())?;
     let item = parsed
         .results
         .and_then(|mut list| if list.is_empty() { None } else { Some(list.remove(0)) })
@@ -135,51 +185,111 @@ async fn resolve_location(client: &reqwest::Client, city: &str) -> Result<(Strin
 }
 
 #[tauri::command]
+pub async fn weather_search_city(query: String) -> Result<Vec<WeatherCityCandidate>, String> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(8))
+        .user_agent("OmniIsland/0.3")
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let resp = client
+        .get("https://geocoding-api.open-meteo.com/v1/search")
+        .query(&[("name", trimmed), ("count", "5"), ("language", "zh")])
+        .send()
+        .await
+        .map_err(|_| "无法搜索城市，请检查网络".to_string())?;
+    let parsed: GeoSearch = resp.json().await.map_err(|_| "城市搜索解析失败".to_string())?;
+    let list = parsed
+        .results
+        .unwrap_or_default()
+        .into_iter()
+        .map(|item| {
+            let region = [item.admin1, item.country]
+                .into_iter()
+                .flatten()
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ");
+            WeatherCityCandidate {
+                name: item.name,
+                region,
+                latitude: item.latitude,
+                longitude: item.longitude,
+            }
+        })
+        .collect();
+    Ok(list)
+}
+
+#[tauri::command]
 pub async fn weather_fetch(city: Option<String>) -> Result<WeatherSnapshot, String> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
-        .user_agent("OmniIsland/0.2")
+        .user_agent("OmniIsland/0.3")
         .build()
         .map_err(|e| e.to_string())?;
 
     let (label, lat, lon) = resolve_location(&client, city.as_deref().unwrap_or("")).await?;
 
-    let resp = client
+    let forecast_req = client
         .get("https://api.open-meteo.com/v1/forecast")
         .query(&[
             ("latitude", lat.to_string()),
             ("longitude", lon.to_string()),
             (
                 "current",
-                "temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m".into(),
+                "temperature_2m,relative_humidity_2m,apparent_temperature,weather_code,wind_speed_10m,wind_direction_10m,pressure_msl".into(),
             ),
-            ("hourly", "temperature_2m,weather_code".into()),
-            ("daily", "temperature_2m_max,temperature_2m_min".into()),
+            ("hourly", "temperature_2m,weather_code,precipitation_probability".into()),
+            ("daily", "weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset".into()),
             ("timezone", "auto".into()),
-            ("forecast_days", "2".into()),
+            ("forecast_days", "6".into()),
         ])
-        .send()
+        .send();
+
+    let aqi_req = client
+        .get("https://air-quality-api.open-meteo.com/v1/air-quality")
+        .query(&[
+            ("latitude", lat.to_string()),
+            ("longitude", lon.to_string()),
+            ("current", "european_aqi,uv_index".into()),
+        ])
+        .send();
+
+    let resp = forecast_req
         .await
         .map_err(|_| "无法连接天气服务，请检查网络".to_string())?;
-
     if !resp.status().is_success() {
         return Err(format!("天气服务返回状态 {}", resp.status()));
     }
     let data: ForecastResp = resp.json().await.map_err(|_| "天气数据解析失败".to_string())?;
+    let aqi_res = aqi_req.await;
+
+    let (aqi, uv_index) = match aqi_res {
+        Ok(r) if r.status().is_success() => r
+            .json::<AirQualityResp>()
+            .await
+            .ok()
+            .and_then(|a| a.current)
+            .map(|c| (c.european_aqi.map(|v| v.round() as i32), c.uv_index))
+            .unwrap_or((None, None)),
+        _ => (None, None),
+    };
 
     let now_hour = chrono::Local::now().format("%Y-%m-%dT%H").to_string();
-    let mut start_idx = data
+    let start_idx = data
         .hourly
         .time
         .iter()
         .position(|t| t.starts_with(&now_hour))
         .unwrap_or(0);
-    if start_idx + 1 < data.hourly.time.len() {
-        start_idx += 1;
-    }
 
     let mut hourly = Vec::new();
-    for i in (start_idx..data.hourly.time.len()).step_by(3).take(4) {
+    for i in start_idx..(start_idx + 8).min(data.hourly.time.len()) {
         let short_time = data.hourly.time[i]
             .split('T')
             .nth(1)
@@ -191,8 +301,40 @@ pub async fn weather_fetch(city: Option<String>) -> Result<WeatherSnapshot, Stri
             time: short_time,
             temp_c: data.hourly.temperature_2m.get(i).copied().unwrap_or(data.current.temperature_2m),
             code: data.hourly.weather_code.get(i).copied().unwrap_or(data.current.weather_code),
+            precip_prob: data
+                .hourly
+                .precipitation_probability
+                .as_ref()
+                .and_then(|v| v.get(i).copied())
+                .unwrap_or(0),
         });
     }
+
+    let daily = (0..data.daily.time.len().min(5))
+        .map(|i| {
+            let code = data.daily.weather_code.get(i).copied().unwrap_or(0);
+            DailySlot {
+                date: data.daily.time[i].clone(),
+                code,
+                condition: describe_wmo(code).into(),
+                high_c: data.daily.temperature_2m_max.get(i).copied().unwrap_or(data.current.temperature_2m),
+                low_c: data.daily.temperature_2m_min.get(i).copied().unwrap_or(data.current.temperature_2m),
+            }
+        })
+        .collect();
+
+    let next_rain = hourly.iter().find(|s| s.precip_prob >= 45);
+    let precip_hint = match next_rain {
+        Some(slot) => format!("{} 前后降水概率 {}%", slot.time, slot.precip_prob),
+        None => "未来几小时降水概率较低".into(),
+    };
+
+    let short_clock = |s: Option<&Vec<String>>| -> String {
+        s.and_then(|v| v.first())
+            .and_then(|t| t.split('T').nth(1))
+            .map(|c| c.chars().take(5).collect())
+            .unwrap_or_else(|| "–:––".into())
+    };
 
     Ok(WeatherSnapshot {
         city: label,
@@ -204,7 +346,15 @@ pub async fn weather_fetch(city: Option<String>) -> Result<WeatherSnapshot, Stri
         low_c: data.daily.temperature_2m_min.first().copied().unwrap_or(data.current.temperature_2m),
         humidity: data.current.relative_humidity_2m.round() as i32,
         wind_kmh: data.current.wind_speed_10m,
+        wind_dir: wind_compass(data.current.wind_direction_10m.unwrap_or(0.0)).into(),
+        pressure_hpa: data.current.pressure_msl.unwrap_or(1013.0).round() as i32,
+        aqi,
+        uv_index,
+        sunrise: short_clock(data.daily.sunrise.as_ref()),
+        sunset: short_clock(data.daily.sunset.as_ref()),
+        precip_hint,
         hourly,
+        daily,
         updated_at: chrono::Utc::now().timestamp_millis(),
     })
 }
@@ -218,5 +368,6 @@ mod tests {
         assert_eq!(describe_wmo(0), "晴朗");
         assert_eq!(describe_wmo(63), "降雨");
         assert_eq!(describe_wmo(95), "雷暴");
+        assert_eq!(wind_compass(45.0), "东北");
     }
 }

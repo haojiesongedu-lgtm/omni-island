@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
+import { check } from '@tauri-apps/plugin-updater'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent, WheelEvent } from 'react'
 import { Ear, Icon } from './icons'
@@ -8,9 +9,12 @@ import type { IconName } from './icons'
 import {
   createDwell,
   createWheelPager,
+  DISMISSED_UPDATE_KEY,
+  hasPendingUpdateBadge,
   hoverDelay,
   initialPreferences,
   parsePreferences,
+  resolveTheme,
   SETTINGS_KEY,
   visibleCardIds,
 } from './interaction'
@@ -23,7 +27,7 @@ import { ShelfCard } from './cards/ShelfCard'
 import { defineCards } from './cards/types'
 import { formatTemp, useWeather, WeatherCard, WeatherCompanion } from './cards/WeatherCard'
 import { message, native, syncShape } from './native'
-import type { IslandState, Mode, PlatformInfo } from './native'
+import type { IslandState, Mode } from './native'
 import { addPaths } from './shelf'
 
 interface CardsContext {
@@ -32,16 +36,15 @@ interface CardsContext {
   calendar: ReturnType<typeof useCalendar>
   agents: ReturnType<typeof useAgentsUsage>
   prefs: Preferences
-  calendarSupported: boolean
   paths: string[]
   dragging: boolean
   onPicking: (active: boolean) => void
-  onEditingCalendar: (active: boolean) => void
+  onModalBusy: (active: boolean) => void
   add: (paths: string[]) => void
   remove: (path: string) => void
   notify: (text: string) => void
   openCard: (id: IslandCardId) => void
-  openSettingsTab: (tab?: string) => void
+  updatePrefs: (next: Preferences) => void
 }
 
 const allCards = defineCards<CardsContext, IslandCardId>(
@@ -54,7 +57,7 @@ const allCards = defineCards<CardsContext, IslandCardId>(
       if (context.prefs.homeCompanion === 'weather') {
         companion = <WeatherCompanion weather={context.weather} unit={context.prefs.weatherUnit}
           onOpen={() => context.openCard('weather')} />
-      } else if (context.prefs.homeCompanion === 'calendar' && context.calendarSupported) {
+      } else if (context.prefs.homeCompanion === 'calendar') {
         companion = <CalendarCompanion calendar={context.calendar} onOpen={() => context.openCard('calendar')} />
       } else if (context.prefs.homeCompanion === 'agents') {
         companion = <AgentsCompanion usage={context.agents} onOpen={() => context.openCard('agents')} />
@@ -64,7 +67,7 @@ const allCards = defineCards<CardsContext, IslandCardId>(
   },
   {
     id: 'shelf',
-    title: '文件架',
+    title: '文件中转架',
     icon: 'shelf',
     render: context => <ShelfCard paths={context.paths} dragging={context.dragging} add={context.add}
       remove={context.remove} notify={context.notify} onPicking={context.onPicking} />,
@@ -74,14 +77,27 @@ const allCards = defineCards<CardsContext, IslandCardId>(
     title: '天气',
     icon: 'weather',
     render: context => <WeatherCard weather={context.weather} unit={context.prefs.weatherUnit}
-      onOpenSettings={() => context.openSettingsTab('modules')} />,
+      activeCity={context.prefs.weatherCity}
+      cities={context.prefs.weatherCities}
+      onSelectCity={city => context.updatePrefs({ ...context.prefs, weatherCity: city })}
+      onAddCity={city => {
+        const trimmed = city.trim()
+        if (!trimmed || context.prefs.weatherCities.includes(trimmed)) return
+        context.updatePrefs({ ...context.prefs, weatherCities: [...context.prefs.weatherCities, trimmed] })
+      }}
+      onRemoveCity={city => {
+        const nextList = context.prefs.weatherCities.filter(c => c !== city)
+        const nextActive = context.prefs.weatherCity === city ? '' : context.prefs.weatherCity
+        context.updatePrefs({ ...context.prefs, weatherCities: nextList.length ? nextList : [''], weatherCity: nextActive })
+      }}
+      onBusyChange={context.onModalBusy} />,
   },
   {
     id: 'calendar',
-    title: '日历',
+    title: '日历日程',
     icon: 'calendar',
-    render: context => <CalendarCard calendar={context.calendar} days={context.prefs.calendarDays}
-      notify={context.notify} onEditingChange={context.onEditingCalendar} />,
+    render: context => <CalendarCard calendar={context.calendar}
+      notify={context.notify} onEditingChange={context.onModalBusy} />,
   },
   {
     id: 'clipboard',
@@ -117,16 +133,21 @@ function getPreferences(): Preferences {
   catch { return initialPreferences }
 }
 
+function getDismissedUpdate(): string | null {
+  try { return localStorage.getItem(DISMISSED_UPDATE_KEY) }
+  catch { return null }
+}
+
 export function App() {
   const [mode, setMode] = useState<Mode>('floating_window')
   const [notchWidth, setNotchWidth] = useState(0)
-  const [calendarSupported, setCalendarSupported] = useState(true)
   const [prefs, setPrefs] = useState(getPreferences)
+  const [systemDark, setSystemDark] = useState(() => window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? true)
   const [canPass, setCanPass] = useState(false)
   const [shortcut, setShortcut] = useState(false)
   const [presentation, setPresentation] = useState<Presentation>('normal')
   const [picking, setPicking] = useState(false)
-  const [editingCalendar, setEditingCalendar] = useState(false)
+  const [modalBusy, setModalBusy] = useState(false)
   const [ready, setReady] = useState(false)
   const [layout, setLayout] = useState<IslandState>('compact')
   const [selected, setSelected] = useState<IslandCardId>('media')
@@ -134,6 +155,9 @@ export function App() {
   const [paths, setPaths] = useState<string[]>([])
   const [dragging, setDragging] = useState(false)
   const [inputWarning, setInputWarning] = useState(false)
+  const [availableUpdateVersion, setAvailableUpdateVersion] = useState<string | null>(null)
+  const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState<string | null>(getDismissedUpdate)
+
   const island = useRef<HTMLDivElement>(null)
   const compact = useRef<HTMLButtonElement>(null)
   const returnTo = useRef<StableState>('compact')
@@ -143,16 +167,62 @@ export function App() {
   const dragOrigin = useRef<{ state: StableState; card: IslandCardId } | null>(null)
   const hudTimeout = useRef<number | undefined>(undefined)
 
+  const resolvedTheme = resolveTheme(prefs.theme, systemDark)
+  useEffect(() => {
+    document.documentElement.dataset.theme = resolvedTheme
+  }, [resolvedTheme])
+
+  useEffect(() => {
+    const mq = window.matchMedia?.('(prefers-color-scheme: dark)')
+    if (!mq) return
+    const onChange = (e: MediaQueryListEvent) => setSystemDark(e.matches)
+    mq.addEventListener('change', onChange)
+    return () => mq.removeEventListener('change', onChange)
+  }, [])
+
   const expanded = layout === 'expanded'
   const media = useMedia()
   const weather = useWeather(prefs.weatherCity)
-  const calendar = useCalendar(calendarSupported, prefs.calendarDays)
+  const calendar = useCalendar(prefs.calendarDays)
   const agents = useAgentsUsage(expanded && selected === 'agents')
 
+  const updatePrefs = useCallback((next: Preferences) => {
+    setPrefs(next)
+    try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(next)) } catch { /* ignore */ }
+  }, [])
+
+  // Background auto-update polling
+  useEffect(() => {
+    if (!native || !prefs.autoCheckUpdate) {
+      if (!prefs.autoCheckUpdate) setAvailableUpdateVersion(null)
+      return
+    }
+    let cancelled = false
+    const runCheck = async () => {
+      try {
+        const res = await check()
+        if (!cancelled) {
+          setAvailableUpdateVersion(res ? res.version : null)
+        }
+      } catch {
+        // Silent background poll failure
+      }
+    }
+    const initTimer = window.setTimeout(() => void runCheck(), 4500)
+    const interval = window.setInterval(() => void runCheck(), 30 * 60 * 1000)
+    return () => {
+      cancelled = true
+      window.clearTimeout(initTimer)
+      window.clearInterval(interval)
+    }
+  }, [prefs.autoCheckUpdate])
+
+  const hasUpdateBadge = hasPendingUpdateBadge(prefs.autoCheckUpdate, availableUpdateVersion, dismissedUpdateVersion)
+
   const cards = useMemo(() => {
-    const ids = visibleCardIds(prefs, calendarSupported)
+    const ids = visibleCardIds(prefs)
     return ids.map(id => cardMap[id]).filter(Boolean)
-  }, [prefs, calendarSupported])
+  }, [prefs])
 
   useEffect(() => {
     if (!cards.some(c => c.id === selected) && cards[0]) {
@@ -162,10 +232,12 @@ export function App() {
 
   const passthrough = prefs.passthrough && canPass && shortcut
   const indicator = prefs.maximizeHint && presentation === 'maximized' && layout === 'compact'
-  const capsule = layout === 'compact' ? (indicator ? 'indicator' : 'compact-music') : layout
-  const busy = picking || dragging || editingCalendar
-  const latest = useRef({ manual, picking, dragging, editingCalendar, prefs, passthrough, expanded, selected, layout })
-  latest.current = { manual, picking, dragging, editingCalendar, prefs, passthrough, expanded, selected, layout }
+  const capsule = layout === 'compact'
+    ? (indicator ? 'indicator' : hasUpdateBadge ? 'compact-music has-update-badge' : 'compact-music')
+    : layout
+  const busy = picking || dragging || modalBusy
+  const latest = useRef({ manual, picking, dragging, modalBusy, prefs, passthrough, expanded, selected, layout })
+  latest.current = { manual, picking, dragging, modalBusy, prefs, passthrough, expanded, selected, layout }
 
   const change = useCallback((next: StableState) => {
     window.clearTimeout(hudTimeout.current)
@@ -173,7 +245,7 @@ export function App() {
     setLayout(next)
     if (next === 'compact') {
       setManual(false)
-      setEditingCalendar(false)
+      setModalBusy(false)
       suppressHover.current = hovered.current
       if (native) void invoke('window_release').catch(() => setInputWarning(true))
     }
@@ -189,7 +261,7 @@ export function App() {
   const notify = showHud
   const dwell = useMemo(() => createDwell(phase => {
     const current = latest.current
-    if (current.picking || current.editingCalendar || current.manual || dragOrigin.current ||
+    if (current.picking || current.modalBusy || current.manual || dragOrigin.current ||
         current.prefs.trigger !== 'hover' || current.passthrough || current.layout === 'hud') return
     if (phase === 'enter' && hovered.current && !suppressHover.current) change('expanded')
     if (phase === 'leave' && !hovered.current) change('compact')
@@ -202,7 +274,7 @@ export function App() {
 
   useEffect(() => {
     dwell.cancel()
-  }, [dwell, prefs.trigger, passthrough, manual, picking, editingCalendar])
+  }, [dwell, prefs.trigger, passthrough, manual, picking, modalBusy])
 
   useEffect(() => {
     if (!native || !ready) return
@@ -236,7 +308,7 @@ export function App() {
     const delay = hoverDelay(phase, {
       expanded: current.expanded,
       enabled: current.prefs.trigger === 'hover' && !current.passthrough,
-      locked: current.manual || current.picking || current.editingCalendar || current.dragging || current.layout === 'hud',
+      locked: current.manual || current.picking || current.modalBusy || current.dragging || current.layout === 'hud',
       cancelled: suppressHover.current,
     })
     dwell.schedule(phase, delay)
@@ -245,6 +317,7 @@ export function App() {
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
       if (e.key === SETTINGS_KEY) setPrefs(parsePreferences(e.newValue))
+      if (e.key === DISMISSED_UPDATE_KEY) setDismissedUpdateVersion(e.newValue)
     }
     window.addEventListener('storage', onStorage)
     return () => window.removeEventListener('storage', onStorage)
@@ -257,6 +330,12 @@ export function App() {
       listen<Preferences>('omni:prefs-changed', ({ payload }) => {
         setPrefs(parsePreferences(JSON.stringify(payload)))
       }),
+      listen<{ version: string | null }>('omni:update-status', ({ payload }) => {
+        setAvailableUpdateVersion(payload.version)
+      }),
+      listen<{ version: string }>('omni:update-dismissed', ({ payload }) => {
+        setDismissedUpdateVersion(payload.version)
+      }),
       listen<boolean>('island-hover', ({ payload }) => {
         handlePointer(payload ? 'enter' : 'leave')
       }),
@@ -266,13 +345,13 @@ export function App() {
           setManual(true)
           change('expanded')
           requestAnimationFrame(() => document.getElementById(`tab-${latest.current.selected}`)?.focus())
-        } else if (!latest.current.picking && !latest.current.editingCalendar && !dragOrigin.current) {
+        } else if (!latest.current.picking && !latest.current.modalBusy && !dragOrigin.current) {
           change('compact')
         }
       }),
       listen('island-blur', () => {
         const current = latest.current
-        if (current.expanded && !current.picking && !current.editingCalendar && !dragOrigin.current &&
+        if (current.expanded && !current.picking && !current.modalBusy && !dragOrigin.current &&
             (current.manual || current.prefs.trigger === 'click')) {
           change('compact')
         }
@@ -280,7 +359,7 @@ export function App() {
       listen<Presentation>('island-presentation', ({ payload }) => setPresentation(payload)),
       listen<number>('island-display', ({ payload }) => setNotchWidth(payload)),
       listen<SystemHud>('island-system-hud', ({ payload }) => {
-        if (!latest.current.picking && !latest.current.editingCalendar && !dragOrigin.current) showHud(payload.label, payload)
+        if (!latest.current.picking && !latest.current.modalBusy && !dragOrigin.current) showHud(payload.label, payload)
       }),
       listen('island-input-warning', () => setInputWarning(true)),
       getCurrentWebview().onDragDropEvent(({ payload }) => {
@@ -308,10 +387,6 @@ export function App() {
       }),
     ]
     for (const subscription of subscriptions) void subscription.catch(() => setInputWarning(true))
-
-    void invoke<PlatformInfo>('app_platform_info').then(info => {
-      if (!gone) setCalendarSupported(info.calendarSupported)
-    }).catch(() => {})
 
     void invoke<WindowInfo>('window_mode').then(value => {
       if (!gone) {
@@ -383,7 +458,8 @@ export function App() {
   }
 
   function openSettingsTab(tab?: string) {
-    if (native) void invoke('open_settings', { tab: tab ?? null }).catch(err => notify(message(err)))
+    const target = tab ?? (hasUpdateBadge ? 'updates' : 'pages')
+    if (native) void invoke('open_settings', { tab: target }).catch(err => notify(message(err)))
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLElement>) {
@@ -429,7 +505,7 @@ export function App() {
   }
 
   function onWheel(event: WheelEvent<HTMLDivElement>) {
-    if (!expanded || editingCalendar || picking || dragging) return
+    if (!expanded || modalBusy || picking || dragging) return
     if (hasScrollableRoom(event.target, event.deltaX, event.deltaY)) return
     const moved = wheelPager(event.deltaX, event.deltaY)
     if (moved !== 0) event.preventDefault()
@@ -452,7 +528,6 @@ export function App() {
     calendar,
     agents,
     prefs,
-    calendarSupported,
     paths,
     dragging,
     add,
@@ -462,43 +537,54 @@ export function App() {
       if (active) setManual(true)
       setPicking(active)
     },
-    onEditingCalendar: active => {
+    onModalBusy: active => {
       if (active) setManual(true)
-      setEditingCalendar(active)
+      setModalBusy(active)
     },
     openCard: id => {
       if (cards.some(c => c.id === id)) setSelected(id)
     },
-    openSettingsTab,
+    updatePrefs,
   }
 
   const codexAgent = agents.data?.agents.find(a => a.id === 'codex')
   const activeAgentCount = agents.data?.agents.filter(a => a.status === 'active').length ?? 0
 
   return <main className="anchor" data-mode={mode} data-native={native}
+    data-theme={resolvedTheme}
     data-notch={notchWidth > 0} data-wide-notch={notchWidth > 160}
     style={{ '--accent': media.accent } as CSSProperties} onKeyDown={onKeyDown}>
     <Ear side="left" />
-    <div className={`island ${capsule}`} ref={island} onWheel={onWheel} onPointerEnter={() => handlePointer('enter')} onPointerLeave={() => handlePointer('leave')}>
-      <button ref={compact} className="compact-view compact-expand" tabIndex={layout === 'compact' ? 0 : -1}
-        aria-hidden={layout !== 'compact'} disabled={passthrough && layout === 'compact'} aria-label="展开 OmniIsland"
-        title={platformLabels[mode]} onClick={() => {
-          if (!passthrough) expand(selected, prefs.trigger === 'click')
-        }}>
-        {indicator ? <span className="indicator-dots" /> : prefs.compactDisplay === 'weather' && weather.data ? <>
-          <span className="mini-cover"><Icon name={weather.data.code <= 1 ? 'sun' : 'weather'} size={14} /></span>
-          <span className="compact-metric">{formatTemp(weather.data.tempC, prefs.weatherUnit)}</span>
-        </> : prefs.compactDisplay === 'agents' ? <>
-          <span className="mini-cover"><Icon name="agents" size={14} /></span>
-          <span className="compact-metric">
-            {codexAgent?.primaryQuota ? `${Math.round(codexAgent.primaryQuota.usedPercent)}%` : `${activeAgentCount} 活跃`}
-          </span>
-        </> : <>
-          {media.artwork ? <img className="mini-cover" src={media.artwork} alt="" /> :
-            <span className="mini-cover"><Icon name="music" size={14} /></span>}
-          <Equalizer playing={media.session?.playing ?? false} />
-        </>}
-      </button>
+    <div className={`island ${capsule}`} ref={island} onWheel={onWheel}
+      onPointerEnter={() => handlePointer('enter')} onPointerLeave={() => handlePointer('leave')}>
+      <div className="compact-view">
+        <button ref={compact} className="compact-expand" tabIndex={layout === 'compact' ? 0 : -1}
+          aria-hidden={layout !== 'compact'} disabled={passthrough && layout === 'compact'} aria-label="展开 OmniIsland"
+          title={platformLabels[mode]} onClick={() => {
+            if (!passthrough) expand(selected, prefs.trigger === 'click')
+          }}>
+          {indicator ? <span className="indicator-dots" /> : prefs.compactDisplay === 'weather' && weather.data ? <>
+            <span className="mini-cover"><Icon name={weather.data.code <= 1 ? 'sun' : 'weather'} size={14} /></span>
+            <span className="compact-metric">{formatTemp(weather.data.tempC, prefs.weatherUnit)}</span>
+          </> : prefs.compactDisplay === 'agents' ? <>
+            <span className="mini-cover"><Icon name="agents" size={14} /></span>
+            <span className="compact-metric">
+              {codexAgent?.primaryQuota ? `${Math.round(codexAgent.primaryQuota.usedPercent)}%` : `${activeAgentCount} 活跃`}
+            </span>
+          </> : <>
+            {media.artwork ? <img className="mini-cover" src={media.artwork} alt="" /> :
+              <span className="mini-cover"><Icon name="music" size={14} /></span>}
+            <Equalizer playing={media.session?.playing ?? false} />
+          </>}
+        </button>
+        {hasUpdateBadge && !indicator && <button className="compact-gear-btn"
+          tabIndex={layout === 'compact' ? 0 : -1}
+          aria-label="发现新版本，点击查看更新" title="有新版本可用，点击前往更新"
+          onClick={e => { e.stopPropagation(); openSettingsTab('updates') }}>
+          <Icon name="settings" size={14} />
+          <span className="update-dot" />
+        </button>}
+      </div>
 
       <button className={`hud-view ${hud.signal ? 'system-hud' : ''}`} tabIndex={layout === 'hud' ? 0 : -1}
         aria-hidden={layout !== 'hud'} aria-label={`${hud.text}${hud.signal ? ` ${hud.signal.percent}%` : ''}，关闭提示`} title={hud.text}
@@ -521,8 +607,13 @@ export function App() {
             </button>)}
           </div>
           <div className="window-controls">
-            <button className="top-icon-btn" title="偏好设置与页面编辑" aria-label="偏好设置与页面编辑"
-              onClick={() => openSettingsTab()}><Icon name="settings" /></button>
+            <button className="top-icon-btn gear-btn"
+              title={hasUpdateBadge ? '发现新版本，点击查看更新' : '偏好设置与页面编辑'}
+              aria-label={hasUpdateBadge ? '发现新版本，点击查看更新' : '偏好设置与页面编辑'}
+              onClick={() => openSettingsTab(hasUpdateBadge ? 'updates' : 'pages')}>
+              <Icon name="settings" />
+              {hasUpdateBadge && <span className="update-dot" />}
+            </button>
           </div>
         </div>
         <div className="card-stage">

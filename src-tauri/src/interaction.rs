@@ -261,6 +261,10 @@ pub fn engage(window: &WebviewWindow) {
 }
 
 pub fn release(window: &WebviewWindow) {
+    let settings_visible = window
+        .app_handle()
+        .get_webview_window("settings")
+        .is_some_and(|w| w.is_visible().unwrap_or(false));
     let overlay = window.state::<Overlay>();
     let current = platform::active_window(window, overlay.mode);
     let restore = {
@@ -270,7 +274,10 @@ pub fn release(window: &WebviewWindow) {
             .unwrap_or_else(|error| error.into_inner());
         state.expanded = false;
         state.engaged = false;
-        if current.is_some_and(|front| front.own) {
+        if settings_visible {
+            state.last_target = None;
+            None
+        } else if current.is_some_and(|front| front.own) {
             state.last_target.take()
         } else {
             None

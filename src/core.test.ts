@@ -4,12 +4,14 @@ import { defineCards } from './cards/types'
 import {
   createDwell,
   createWheelPager,
+  hasPendingUpdateBadge,
   HOVER_CLOSE_MS,
   HOVER_OPEN_MS,
   hoverDelay,
   initialPreferences,
   moveCardOrder,
   parsePreferences,
+  resolveTheme,
   visibleCardIds,
   WHEEL_COOLDOWN_MS,
   WHEEL_THRESHOLD,
@@ -36,7 +38,7 @@ it('rejects duplicate card IDs', () => {
   )).toThrow()
 })
 
-describe('hover, preferences, and page editor policy', () => {
+describe('hover, preferences, theme, and update badge policy', () => {
   it('cancels on an early leave and keeps the full entrance and exit grace periods', () => {
     vi.useFakeTimers()
     const seen: string[] = []
@@ -61,23 +63,36 @@ describe('hover, preferences, and page editor policy', () => {
     expect(hoverDelay('enter', { expanded: false, enabled: true, locked: false, cancelled: true })).toBeNull()
   })
 
-  it('filters calendar card off on non-macOS and preserves user card ordering', () => {
+  it('keeps calendar across all platforms and preserves user card ordering & city list', () => {
     const custom = parsePreferences(JSON.stringify({
       ...initialPreferences,
+      theme: 'light',
+      weatherCity: '北京',
+      weatherCities: ['', '上海'],
       cardOrder: ['weather', 'media', 'calendar', 'agents'],
       enabledCards: { ...initialPreferences.enabledCards, clipboard: false },
     }))
-    expect(visibleCardIds(custom, true)).toEqual(['weather', 'media', 'calendar', 'agents', 'shelf'])
-    expect(visibleCardIds(custom, false)).toEqual(['weather', 'media', 'agents', 'shelf'])
+    expect(visibleCardIds(custom)).toEqual(['weather', 'media', 'calendar', 'agents', 'shelf'])
+    expect(custom.weatherCities).toEqual(['', '上海', '北京'])
+    expect(resolveTheme(custom.theme, true)).toBe('light')
+    expect(resolveTheme('system', false)).toBe('light')
+    expect(resolveTheme('system', true)).toBe('dark')
     expect(moveCardOrder(['media', 'weather', 'agents'], 'agents', -1)).toEqual(['media', 'agents', 'weather'])
   })
 
-  it('never allows all non-calendar cards to be disabled simultaneously', () => {
+  it('never allows all cards to be disabled simultaneously', () => {
     const parsed = parsePreferences(JSON.stringify({
-      enabledCards: { media: false, shelf: false, weather: false, calendar: true, clipboard: false, agents: false },
+      enabledCards: { media: false, shelf: false, weather: false, calendar: false, clipboard: false, agents: false },
     }))
     expect(parsed.enabledCards.media).toBe(true)
-    expect(visibleCardIds(parsed, false)).toEqual(['media'])
+    expect(visibleCardIds(parsed)).toEqual(['media'])
+  })
+
+  it('clears blue update badge and compact gear when auto-check is off or update is declined', () => {
+    expect(hasPendingUpdateBadge(true, '0.4.0', null)).toBe(true)
+    expect(hasPendingUpdateBadge(true, '0.4.0', '0.4.0')).toBe(false)
+    expect(hasPendingUpdateBadge(false, '0.4.0', null)).toBe(false)
+    expect(hasPendingUpdateBadge(true, null, null)).toBe(false)
   })
 
   it('accumulates wheel/trackpad swipes cleanly with cooldown to flip one page at a time', () => {
@@ -87,15 +102,13 @@ describe('hover, preferences, and page editor policy', () => {
 
     expect(pager(0, 18)).toBe(0)
     now += 20
-    expect(pager(0, 26)).toBe(1) // crosses threshold -> flip next
+    expect(pager(0, 26)).toBe(1)
     expect(steps).toEqual([1])
 
-    // Inertia tail during cooldown is ignored
     now += 40
     expect(pager(0, 80)).toBe(0)
     expect(steps).toEqual([1])
 
-    // After cooldown, opposite swipe flips backward
     now += WHEEL_COOLDOWN_MS
     expect(pager(0, -WHEEL_THRESHOLD)).toBe(-1)
     expect(steps).toEqual([1, -1])

@@ -4,6 +4,7 @@ export const HOVER_CLOSE_MS = 260
 export type IslandCardId = 'media' | 'shelf' | 'weather' | 'calendar' | 'clipboard' | 'agents'
 export type CompanionId = 'none' | 'weather' | 'calendar' | 'agents'
 export type CompactDisplayId = 'media' | 'weather' | 'agents'
+export type ThemeMode = 'system' | 'dark' | 'light'
 
 export const ALL_CARDS: readonly IslandCardId[] = ['media', 'shelf', 'weather', 'calendar', 'clipboard', 'agents']
 
@@ -11,39 +12,43 @@ export interface CardMeta {
   id: IslandCardId
   title: string
   description: string
-  macosOnly?: boolean
 }
 
 export const CARD_CATALOG: Record<IslandCardId, CardMeta> = {
   media: { id: 'media', title: '主页 · 媒体', description: '播放控制、专辑封面取色与右侧伴随区' },
   shelf: { id: 'shelf', title: '文件中转架', description: '拖放暂存常用文件、一键复制路径' },
-  weather: { id: 'weather', title: '实时天气', description: '自动定位或指定城市的实时天气与逐三小时预报' },
-  calendar: { id: 'calendar', title: '系统日历', description: '双向同步并编辑 macOS 日历日程', macosOnly: true },
+  weather: { id: 'weather', title: '实时天气', description: '多城市切换、小时曲线、降水概率与多日预报' },
+  calendar: { id: 'calendar', title: '日历日程', description: '月历视图与日程管理（macOS 双向同步系统日历）' },
   clipboard: { id: 'clipboard', title: '剪贴板历史', description: '按需开启的纯文本历史记录与一键恢复' },
   agents: { id: 'agents', title: 'Agent 用量', description: '查看本机 Codex / Claude / Gemini / Qoder 会话与额度' },
 }
 
 export interface Preferences {
+  theme: ThemeMode
   trigger: 'hover' | 'click'
   shortcut: 'shift_space' | 'alt_space' | 'off'
   passthrough: boolean
   avoidFullscreen: boolean
   maximizeHint: boolean
+  autoCheckUpdate: boolean
   cardOrder: IslandCardId[]
   enabledCards: Record<IslandCardId, boolean>
   homeCompanion: CompanionId
   compactDisplay: CompactDisplayId
   weatherCity: string
+  weatherCities: string[]
   weatherUnit: 'C' | 'F'
   calendarDays: number
 }
 
 export const initialPreferences: Preferences = {
+  theme: 'system',
   trigger: 'hover',
   shortcut: 'shift_space',
   passthrough: false,
   avoidFullscreen: true,
   maximizeHint: false,
+  autoCheckUpdate: true,
   cardOrder: ['media', 'shelf', 'weather', 'calendar', 'clipboard', 'agents'],
   enabledCards: {
     media: true,
@@ -56,11 +61,13 @@ export const initialPreferences: Preferences = {
   homeCompanion: 'calendar',
   compactDisplay: 'media',
   weatherCity: '',
+  weatherCities: [''],
   weatherUnit: 'C',
-  calendarDays: 3,
+  calendarDays: 45,
 }
 
 export const SETTINGS_KEY = 'omni-island.preferences'
+export const DISMISSED_UPDATE_KEY = 'omni-island.dismissed-update'
 
 function normalizeOrder(input: unknown): IslandCardId[] {
   const result: IslandCardId[] = []
@@ -87,10 +94,28 @@ function normalizeEnabled(input: unknown): Record<IslandCardId, boolean> {
       }
     }
   }
-  // Ensure at least one non-calendar card stays enabled across all platforms
-  const fallbackOn = ALL_CARDS.some(id => id !== 'calendar' && base[id])
-  if (!fallbackOn) base.media = true
+  const anyOn = ALL_CARDS.some(id => base[id])
+  if (!anyOn) base.media = true
   return base
+}
+
+function normalizeCities(input: unknown, activeCity: string): string[] {
+  const seen = new Set<string>([''])
+  const out: string[] = ['']
+  if (Array.isArray(input)) {
+    for (const item of input) {
+      if (typeof item === 'string') {
+        const trimmed = item.trim().slice(0, 80)
+        if (!seen.has(trimmed)) {
+          seen.add(trimmed)
+          out.push(trimmed)
+        }
+      }
+    }
+  }
+  const activeTrimmed = activeCity.trim().slice(0, 80)
+  if (!seen.has(activeTrimmed)) out.push(activeTrimmed)
+  return out.slice(0, 12)
 }
 
 export function parsePreferences(raw: string | null): Preferences {
@@ -100,16 +125,20 @@ export function parsePreferences(raw: string | null): Preferences {
     if (!value || typeof value !== 'object') return initialPreferences
     const companion = value.homeCompanion
     const compact = value.compactDisplay
+    const theme = value.theme === 'dark' || value.theme === 'light' ? value.theme : 'system'
     const days = typeof value.calendarDays === 'number' && Number.isFinite(value.calendarDays)
-      ? Math.max(1, Math.min(14, Math.round(value.calendarDays)))
+      ? Math.max(1, Math.min(90, Math.round(value.calendarDays)))
       : initialPreferences.calendarDays
+    const weatherCity = typeof value.weatherCity === 'string' ? value.weatherCity.trim().slice(0, 80) : ''
 
     return {
+      theme,
       trigger: value.trigger === 'click' ? 'click' : 'hover',
       shortcut: value.shortcut === 'alt_space' || value.shortcut === 'off' ? value.shortcut : 'shift_space',
       passthrough: value.shortcut !== 'off' && value.passthrough === true,
       avoidFullscreen: value.avoidFullscreen !== false,
       maximizeHint: value.maximizeHint === true,
+      autoCheckUpdate: value.autoCheckUpdate !== false,
       cardOrder: normalizeOrder(value.cardOrder),
       enabledCards: normalizeEnabled(value.enabledCards),
       homeCompanion: companion === 'none' || companion === 'weather' || companion === 'calendar' || companion === 'agents'
@@ -118,7 +147,8 @@ export function parsePreferences(raw: string | null): Preferences {
       compactDisplay: compact === 'weather' || compact === 'agents' || compact === 'media'
         ? compact
         : initialPreferences.compactDisplay,
-      weatherCity: typeof value.weatherCity === 'string' ? value.weatherCity.slice(0, 80) : '',
+      weatherCity,
+      weatherCities: normalizeCities(value.weatherCities, weatherCity),
       weatherUnit: value.weatherUnit === 'F' ? 'F' : 'C',
       calendarDays: days,
     }
@@ -127,11 +157,22 @@ export function parsePreferences(raw: string | null): Preferences {
   }
 }
 
-export function visibleCardIds(prefs: Preferences, calendarSupported: boolean): IslandCardId[] {
-  const list = prefs.cardOrder.filter(id => {
-    if (id === 'calendar' && !calendarSupported) return false
-    return prefs.enabledCards[id] !== false
-  })
+export function resolveTheme(theme: ThemeMode, systemDark: boolean): 'dark' | 'light' {
+  if (theme === 'dark' || theme === 'light') return theme
+  return systemDark ? 'dark' : 'light'
+}
+
+export function hasPendingUpdateBadge(
+  autoCheckUpdate: boolean,
+  availableVersion: string | null,
+  dismissedVersion: string | null,
+): boolean {
+  if (!autoCheckUpdate || !availableVersion) return false
+  return availableVersion !== dismissedVersion
+}
+
+export function visibleCardIds(prefs: Preferences): IslandCardId[] {
+  const list = prefs.cardOrder.filter(id => prefs.enabledCards[id] !== false)
   return list.length > 0 ? list : ['media']
 }
 

@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Icon } from '../icons'
 import { message, native } from '../native'
 import type { CalendarEventItem, CalendarStatus, CalendarUpsertPayload } from '../native'
@@ -8,8 +8,7 @@ function pad(n: number) {
   return String(n).padStart(2, '0')
 }
 
-function toLocalDateStr(ms: number) {
-  const d = new Date(ms)
+function dateKey(d: Date) {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 }
 
@@ -18,22 +17,33 @@ function toLocalTimeStr(ms: number) {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
-function formatEventTime(ev: CalendarEventItem) {
-  const start = new Date(ev.startMs)
-  const now = new Date()
-  const sameDay = start.toDateString() === now.toDateString()
-  const dayLabel = sameDay ? '今天' : `${start.getMonth() + 1}/${start.getDate()}`
-  if (ev.allDay) return `${dayLabel} 全天`
-  return `${dayLabel} ${toLocalTimeStr(ev.startMs)}`
+function eventOnDay(ev: CalendarEventItem, key: string) {
+  const startKey = dateKey(new Date(ev.startMs))
+  const endKey = dateKey(new Date(Math.max(ev.startMs, ev.endMs - 1000)))
+  return key >= startKey && key <= endKey
 }
 
-export function useCalendar(enabled: boolean, days: number) {
+const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日']
+
+function buildMonthGrid(year: number, month: number) {
+  const first = new Date(year, month, 1)
+  const offset = (first.getDay() + 6) % 7 // Monday = 0
+  const gridStart = new Date(year, month, 1 - offset)
+  const cells: Array<{ date: Date; key: string; inMonth: boolean }> = []
+  for (let i = 0; i < 42; i++) {
+    const d = new Date(gridStart.getFullYear(), gridStart.getMonth(), gridStart.getDate() + i)
+    cells.push({ date: d, key: dateKey(d), inMonth: d.getMonth() === month })
+  }
+  return cells
+}
+
+export function useCalendar(days: number) {
   const [status, setStatus] = useState<CalendarStatus | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
   const refresh = useCallback(async () => {
-    if (!native || !enabled) return
+    if (!native) return
     setLoading(true)
     setError('')
     try {
@@ -44,14 +54,13 @@ export function useCalendar(enabled: boolean, days: number) {
     } finally {
       setLoading(false)
     }
-  }, [enabled, days])
+  }, [days])
 
   useEffect(() => {
     void refresh()
-    if (!enabled) return
     const timer = window.setInterval(() => void refresh(), 60 * 1000)
     return () => window.clearInterval(timer)
-  }, [enabled, refresh])
+  }, [refresh])
 
   async function requestAccess() {
     setError('')
@@ -89,13 +98,17 @@ interface DraftState {
   location: string
 }
 
-export function CalendarCard({ calendar, days, notify, onEditingChange }: {
+export function CalendarCard({ calendar, notify, onEditingChange }: {
   calendar: ReturnType<typeof useCalendar>
-  days: number
   notify: (msg: string) => void
   onEditingChange?: (editing: boolean) => void
 }) {
   const { status, loading, error, refresh, requestAccess, saveEvent, deleteEvent } = calendar
+  const today = useMemo(() => new Date(), [])
+  const todayKey = dateKey(today)
+
+  const [cursorMonth, setCursorMonth] = useState(() => ({ year: today.getFullYear(), month: today.getMonth() }))
+  const [selectedDay, setSelectedDay] = useState(todayKey)
   const [draft, setDraft] = useState<DraftState | null>(null)
   const [saving, setSaving] = useState(false)
 
@@ -103,13 +116,17 @@ export function CalendarCard({ calendar, days, notify, onEditingChange }: {
     onEditingChange?.(draft !== null)
   }, [draft, onEditingChange])
 
-  if (!status || status.permission !== 'authorized') {
-    const denied = status?.permission === 'denied' || status?.permission === 'restricted'
+  const cells = useMemo(() => buildMonthGrid(cursorMonth.year, cursorMonth.month), [cursorMonth])
+  const events = status?.events ?? []
+  const dayEvents = useMemo(() => events.filter(ev => eventOnDay(ev, selectedDay)), [events, selectedDay])
+
+  if (status && status.permission !== 'authorized') {
+    const denied = status.permission === 'denied' || status.permission === 'restricted'
     return <div className="module-empty">
       <Icon name="calendar" size={26} />
       <div>
         <strong>{denied ? 'macOS 日历访问被拒绝' : '同步 macOS 系统日历'}</strong>
-        <p>{error || (denied ? '请在「系统设置 → 隐私与安全性 → 日历」中允许 OmniIsland。' : '授权后可直接查看、创建和修改 Mac「日历」里的日程。')}</p>
+        <p>{error || (denied ? '请在「系统设置 → 隐私与安全性 → 日历」中允许 OmniIsland。' : '授权后可直接显示月历与日程，并双向同步编辑 Mac「日历」。')}</p>
       </div>
       <div className="module-empty-actions">
         {!denied && <button className="pill-btn small primary" onClick={() => void requestAccess()}>授权日历访问</button>}
@@ -118,17 +135,24 @@ export function CalendarCard({ calendar, days, notify, onEditingChange }: {
     </div>
   }
 
-  const writableCalendars = status.calendars.filter(c => c.writable)
+  const writableCalendars = (status?.calendars ?? []).filter(c => c.writable)
   const defaultCalId = (writableCalendars.find(c => c.isDefault) ?? writableCalendars[0])?.id ?? ''
 
+  function stepMonth(delta: number) {
+    setCursorMonth(prev => {
+      const next = new Date(prev.year, prev.month + delta, 1)
+      return { year: next.getFullYear(), month: next.getMonth() }
+    })
+  }
+
   function openNew() {
-    const now = new Date()
-    const nextHour = new Date(now.getTime() + 3600 * 1000)
+    const nextHour = new Date()
     nextHour.setMinutes(0, 0, 0)
+    nextHour.setHours(nextHour.getHours() + 1)
     const endHour = new Date(nextHour.getTime() + 3600 * 1000)
     setDraft({
       title: '',
-      date: toLocalDateStr(nextHour.getTime()),
+      date: selectedDay,
       startTime: toLocalTimeStr(nextHour.getTime()),
       endTime: toLocalTimeStr(endHour.getTime()),
       allDay: false,
@@ -141,7 +165,7 @@ export function CalendarCard({ calendar, days, notify, onEditingChange }: {
     setDraft({
       id: ev.id,
       title: ev.title,
-      date: toLocalDateStr(ev.startMs),
+      date: dateKey(new Date(ev.startMs)),
       startTime: toLocalTimeStr(ev.startMs),
       endTime: toLocalTimeStr(ev.endMs),
       allDay: ev.allDay,
@@ -181,8 +205,9 @@ export function CalendarCard({ calendar, days, notify, onEditingChange }: {
         endMs,
         allDay: draft.allDay,
       })
+      setSelectedDay(draft.date)
       setDraft(null)
-      notify(draft.id ? '已同步修改到 Mac 日历' : '已添加到 Mac 日历')
+      notify(status?.nativeSync ? '已同步到 Mac 日历' : '已保存本地日程')
     } catch (err) {
       notify(message(err))
     } finally {
@@ -195,7 +220,7 @@ export function CalendarCard({ calendar, days, notify, onEditingChange }: {
     try {
       await deleteEvent(id)
       setDraft(null)
-      notify('已从 Mac 日历删除')
+      notify(status?.nativeSync ? '已从 Mac 日历删除' : '已删除本地日程')
     } catch (err) {
       notify(message(err))
     } finally {
@@ -203,72 +228,115 @@ export function CalendarCard({ calendar, days, notify, onEditingChange }: {
     }
   }
 
-  if (draft) {
-    return <div className="cal-editor">
-      <div className="cal-editor-head">
-        <strong>{draft.id ? '编辑 Mac 日历日程' : '新建 Mac 日历日程'}</strong>
-        <button className="icon-btn" onClick={() => setDraft(null)} title="取消">
-          <Icon name="close" size={14} />
-        </button>
-      </div>
-      <div className="cal-editor-grid">
-        <input className="island-input span2" placeholder="日程标题（同步至 Mac 日历）"
-          value={draft.title} onChange={e => setDraft({ ...draft, title: e.target.value })} autoFocus />
-        <input className="island-input" type="date" value={draft.date}
-          onChange={e => setDraft({ ...draft, date: e.target.value })} />
-        <div className="cal-time-pair">
-          <input className="island-input" type="time" disabled={draft.allDay} value={draft.startTime}
-            onChange={e => setDraft({ ...draft, startTime: e.target.value })} />
-          <span>–</span>
-          <input className="island-input" type="time" disabled={draft.allDay} value={draft.endTime}
-            onChange={e => setDraft({ ...draft, endTime: e.target.value })} />
+  const [, mStr, dStr] = selectedDay.split('-')
+  const selectedLabel = selectedDay === todayKey ? `${Number(mStr)}月${Number(dStr)}日 · 今天` : `${Number(mStr)}月${Number(dStr)}日`
+
+  return <div className="planner-split">
+    {/* Left Column: Full Monthly Calendar Grid (BrimDeck style) */}
+    <div className="month-panel">
+      <div className="month-head">
+        <strong>{cursorMonth.year}年{cursorMonth.month + 1}月</strong>
+        <div className="month-nav">
+          <button className="month-btn" title="回到今天" onClick={() => {
+            setCursorMonth({ year: today.getFullYear(), month: today.getMonth() })
+            setSelectedDay(todayKey)
+          }}>今</button>
+          <button className="month-btn" title="上个月" onClick={() => stepMonth(-1)}>‹</button>
+          <button className="month-btn" title="下个月" onClick={() => stepMonth(1)}>›</button>
         </div>
-        <select className="island-input" value={draft.calendarId}
-          onChange={e => setDraft({ ...draft, calendarId: e.target.value })}>
-          {writableCalendars.map(c => <option key={c.id} value={c.id}>{c.title}</option>)}
-        </select>
-        <label className="cal-allday">
-          <input type="checkbox" checked={draft.allDay}
-            onChange={e => setDraft({ ...draft, allDay: e.target.checked })} />
-          <span>全天</span>
-        </label>
       </div>
-      <div className="cal-editor-foot">
-        {draft.id && <button className="pill-btn small danger" disabled={saving}
-          onClick={() => void handleDelete(draft.id!)}>删除</button>}
-        <div className="cal-editor-right">
-          <button className="pill-btn small" disabled={saving} onClick={() => setDraft(null)}>取消</button>
-          <button className="pill-btn small primary" disabled={saving} onClick={() => void submitDraft()}>
-            {saving ? '同步中…' : '保存并同步'}
+
+      <div className="month-weekdays">
+        {WEEKDAYS.map(w => <span key={w}>{w}</span>)}
+      </div>
+
+      <div className="month-grid">
+        {cells.map(cell => {
+          const hasEv = events.some(ev => eventOnDay(ev, cell.key))
+          const isToday = cell.key === todayKey
+          const isSel = cell.key === selectedDay
+          return <button key={cell.key}
+            className={`day-cell ${cell.inMonth ? '' : 'dim'} ${isToday ? 'today' : ''} ${isSel ? 'selected' : ''}`}
+            onClick={() => { setSelectedDay(cell.key); setDraft(null) }}>
+            <span>{cell.date.getDate()}</span>
+            {hasEv && <i className="day-dot" />}
+          </button>
+        })}
+      </div>
+    </div>
+
+    {/* Right Column: Selected Day Agenda & Inline Editor */}
+    <div className="agenda-panel">
+      {draft ? <div className="cal-editor">
+        <div className="cal-editor-head">
+          <strong>{draft.id ? '编辑日程' : '新建日程'}</strong>
+          <button className="icon-btn" onClick={() => setDraft(null)} title="取消">
+            <Icon name="close" size={13} />
           </button>
         </div>
-      </div>
-    </div>
-  }
-
-  return <div className="cal-pane">
-    <div className="cal-toolbar">
-      <span className="cal-summary">Mac 日历 · 未来 {days} 天（{status.events.length} 项）</span>
-      <div className="cal-toolbar-actions">
-        <button className="pill-btn small primary" onClick={openNew}>+ 新建</button>
-        <button className="icon-btn" title="同步 Mac 日历" aria-label="同步 Mac 日历" onClick={() => void refresh()}>
-          <Icon name="refresh" size={14} />
-        </button>
-      </div>
-    </div>
-    {status.events.length === 0 ? <p className="empty-note">
-      {loading ? '正在读取 macOS 日历…' : `未来 ${days} 天暂无日程，点击右上角「+ 新建」即可写入 Mac 日历。`}
-    </p> : <div className="cal-list">
-      {status.events.slice(0, 6).map(ev => <div className="cal-row" key={`${ev.id}-${ev.startMs}`}>
-        <span className="cal-dot" style={{ background: ev.calendarColor }} />
-        <div className="cal-row-main">
-          <strong>{ev.title}</strong>
-          <span>{formatEventTime(ev)} · {ev.calendarTitle}{ev.location ? ` · ${ev.location}` : ''}</span>
+        <div className="cal-editor-grid">
+          <input className="island-input span2" placeholder="日程标题"
+            value={draft.title} onChange={e => setDraft({ ...draft, title: e.target.value })} autoFocus />
+          <input className="island-input" type="date" value={draft.date}
+            onChange={e => setDraft({ ...draft, date: e.target.value })} />
+          <div className="cal-time-pair">
+            <input className="island-input" type="time" disabled={draft.allDay} value={draft.startTime}
+              onChange={e => setDraft({ ...draft, startTime: e.target.value })} />
+            <span>–</span>
+            <input className="island-input" type="time" disabled={draft.allDay} value={draft.endTime}
+              onChange={e => setDraft({ ...draft, endTime: e.target.value })} />
+          </div>
+          {writableCalendars.length > 0 && <select className="island-input" value={draft.calendarId}
+            onChange={e => setDraft({ ...draft, calendarId: e.target.value })}>
+            {writableCalendars.map(c => <option key={c.id} value={c.id}>{c.title}</option>)}
+          </select>}
+          <label className="cal-allday">
+            <input type="checkbox" checked={draft.allDay}
+              onChange={e => setDraft({ ...draft, allDay: e.target.checked })} />
+            <span>全天</span>
+          </label>
         </div>
-        {ev.writable && <button className="icon-btn" title="编辑日程" aria-label={`编辑 ${ev.title}`}
-          onClick={() => openEdit(ev)}><Icon name="edit" size={13} /></button>}
-      </div>)}
-    </div>}
+        <div className="cal-editor-foot">
+          {draft.id && <button className="pill-btn small danger" disabled={saving}
+            onClick={() => void handleDelete(draft.id!)}>删除</button>}
+          <div className="cal-editor-right">
+            <button className="pill-btn small" disabled={saving} onClick={() => setDraft(null)}>取消</button>
+            <button className="pill-btn small primary" disabled={saving} onClick={() => void submitDraft()}>
+              {saving ? '保存中' : '保存'}
+            </button>
+          </div>
+        </div>
+      </div> : <>
+        <div className="agenda-head">
+          <div className="agenda-title-wrap">
+            <strong>{selectedLabel}</strong>
+            <span className="agenda-tag">{status?.nativeSync ? 'Mac 日历' : '本地日程'}</span>
+          </div>
+          <div className="cal-toolbar-actions">
+            <button className="pill-btn small primary" onClick={openNew}>+ 添加日程</button>
+            <button className="icon-btn" title="刷新日程" aria-label="刷新日程" onClick={() => void refresh()}>
+              <Icon name="refresh" size={13} />
+            </button>
+          </div>
+        </div>
+
+        <div className="agenda-list">
+          {dayEvents.length === 0 ? <p className="empty-note">
+            {loading ? '正在加载日程…' : '当日暂无安排，点击右上角「+ 添加日程」。'}
+          </p> : dayEvents.map(ev => <div className="agenda-row" key={`${ev.id}-${ev.startMs}`}>
+            <span className="agenda-time">{ev.allDay ? '全天' : toLocalTimeStr(ev.startMs)}</span>
+            <i className="agenda-bar" style={{ background: ev.calendarColor }} />
+            <div className="agenda-info">
+              <strong>{ev.title}</strong>
+              <span>{ev.calendarTitle}{ev.location ? ` · ${ev.location}` : ''}</span>
+            </div>
+            {ev.writable && <button className="icon-btn" title="编辑日程" onClick={() => openEdit(ev)}>
+              <Icon name="edit" size={12} />
+            </button>}
+          </div>)}
+        </div>
+      </>}
+    </div>
   </div>
 }
 
@@ -277,23 +345,24 @@ export function CalendarCompanion({ calendar, onOpen }: {
   onOpen: () => void
 }) {
   const { status } = calendar
-  const upcoming = status?.events.slice(0, 2) ?? []
-  return <button className="companion-card" onClick={onOpen} aria-label="打开 Mac 日历">
+  const todayKey = dateKey(new Date())
+  const upcoming = (status?.events ?? []).filter(ev => eventOnDay(ev, todayKey)).slice(0, 2)
+  return <button className="companion-card" onClick={onOpen} aria-label="打开日历">
     <div className="companion-head">
       <Icon name="calendar" size={16} />
-      <span>Mac 日历</span>
+      <span>{status?.nativeSync ? 'Mac 日历' : '今日日程'}</span>
     </div>
-    {status?.permission !== 'authorized' ? <>
+    {status && status.permission !== 'authorized' ? <>
       <strong>待授权</strong>
       <small>点击授权并同步系统日程</small>
     </> : upcoming.length === 0 ? <>
       <strong>暂无日程</strong>
-      <small>点击新建或管理日程</small>
+      <small>点击查看月历与添加日程</small>
     </> : <div className="companion-events">
       {upcoming.map(ev => <div className="companion-ev" key={`${ev.id}-${ev.startMs}`}>
         <i style={{ background: ev.calendarColor }} />
         <span>{ev.title}</span>
-        <small>{formatEventTime(ev)}</small>
+        <small>{ev.allDay ? '全天' : toLocalTimeStr(ev.startMs)}</small>
       </div>)}
     </div>}
   </button>

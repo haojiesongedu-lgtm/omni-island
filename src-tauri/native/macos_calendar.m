@@ -95,10 +95,11 @@ char *omni_cal_status_json(int days) {
                 }];
             }
 
-            int clampedDays = days < 1 ? 1 : (days > 30 ? 30 : days);
+            int clampedDays = days < 1 ? 1 : (days > 90 ? 90 : days);
             NSCalendar *gregorian = [NSCalendar currentCalendar];
-            NSDate *start = [gregorian startOfDayForDate:[NSDate date]];
-            NSDate *end = [gregorian dateByAddingUnit:NSCalendarUnitDay value:clampedDays toDate:start options:0];
+            NSDate *todayStart = [gregorian startOfDayForDate:[NSDate date]];
+            NSDate *start = [gregorian dateByAddingUnit:NSCalendarUnitDay value:-14 toDate:todayStart options:0];
+            NSDate *end = [gregorian dateByAddingUnit:NSCalendarUnitDay value:clampedDays toDate:todayStart options:0];
             NSPredicate *pred = [store predicateForEventsWithStartDate:start endDate:end calendars:nil];
             NSArray<EKEvent *> *events = [[store eventsMatchingPredicate:pred] sortedArrayUsingSelector:@selector(compareStartDateWithEvent:)];
             for (EKEvent *ev in events) {
