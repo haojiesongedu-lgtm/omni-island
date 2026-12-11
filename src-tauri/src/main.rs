@@ -1,17 +1,30 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod agents;
+mod calendar;
 mod clipboard;
 mod interaction;
 mod media;
 mod platform;
+mod weather;
 
 use platform::{Mode, Shape};
-use std::sync::Mutex;
-use tauri::{
-    menu::{Menu, MenuItem},
-    tray::TrayIconBuilder,
-    AppHandle, Emitter, Manager, WebviewWindow,
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex,
 };
+use tauri::{
+    menu::{Menu, MenuItem, PredefinedMenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+};
+#[cfg(not(target_os = "macos"))]
+use tauri::menu::CheckMenuItem;
+use tauri_plugin_autostart::MacosLauncher;
+#[cfg(not(target_os = "macos"))]
+use tauri_plugin_autostart::ManagerExt;
+
+static FORCE_QUIT: AtomicBool = AtomicBool::new(false);
 
 struct Overlay {
     mode: Mode,
@@ -29,6 +42,17 @@ struct WindowInfo {
     foreground_detection: bool,
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PlatformInfo {
+    os: &'static str,
+    arch: &'static str,
+    version: String,
+    autostart_supported: bool,
+    calendar_supported: bool,
+    tray_available: bool,
+}
+
 #[tauri::command]
 fn window_mode(state: tauri::State<'_, Overlay>) -> WindowInfo {
     WindowInfo {
@@ -36,6 +60,62 @@ fn window_mode(state: tauri::State<'_, Overlay>) -> WindowInfo {
         notch_width: state.notch_width,
         passthrough: state.mode != Mode::FloatingWindow,
         foreground_detection: cfg!(target_os = "macos") && state.mode != Mode::FloatingWindow,
+    }
+}
+
+#[tauri::command]
+fn app_platform_info(app: AppHandle) -> PlatformInfo {
+    let os = if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(target_os = "windows") {
+        "windows"
+    } else {
+        "linux"
+    };
+    #[cfg(target_os = "linux")]
+    let tray_available = tray_library_available();
+    #[cfg(not(target_os = "linux"))]
+    let tray_available = true;
+
+    PlatformInfo {
+        os,
+        arch: std::env::consts::ARCH,
+        version: app.package_info().version.to_string(),
+        autostart_supported: cfg!(any(target_os = "windows", target_os = "linux")),
+        calendar_supported: cfg!(target_os = "macos"),
+        tray_available,
+    }
+}
+
+#[tauri::command]
+fn autostart_get(app: AppHandle) -> Result<bool, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app;
+        return Ok(false);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        app.autolaunch().is_enabled().map_err(|e| e.to_string())
+    }
+}
+
+#[tauri::command]
+fn autostart_set(app: AppHandle, enabled: bool) -> Result<bool, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (app, enabled);
+        return Ok(false);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let manager = app.autolaunch();
+        if enabled {
+            manager.enable().map_err(|e| e.to_string())?;
+        } else {
+            manager.disable().map_err(|e| e.to_string())?;
+        }
+        manager.is_enabled().map_err(|e| e.to_string())
     }
 }
 
@@ -77,7 +157,55 @@ fn window_minimize(window: WebviewWindow) -> Result<(), String> {
 
 #[tauri::command]
 fn window_quit(app: AppHandle) {
+    FORCE_QUIT.store(true, Ordering::Relaxed);
     app.exit(0);
+}
+
+#[tauri::command]
+fn open_settings(app: AppHandle, tab: Option<String>) -> Result<(), String> {
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        open_settings_window(&handle, tab.as_deref());
+    })
+    .map_err(|e| e.to_string())
+}
+
+fn open_settings_window(app: &AppHandle, tab: Option<&str>) {
+    #[cfg(target_os = "macos")]
+    let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+
+    if let Some(win) = app.get_webview_window("settings") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+        if let Some(tab) = tab {
+            let _ = win.emit("settings-tab", tab);
+        }
+        return;
+    }
+
+    let url = match tab {
+        Some(tab) => format!("index.html?view=settings&tab={tab}"),
+        None => "index.html?view=settings".to_string(),
+    };
+    if let Ok(win) = WebviewWindowBuilder::new(app, "settings", WebviewUrl::App(url.into()))
+        .title("OmniIsland 偏好设置与页面编辑")
+        .inner_size(840.0, 580.0)
+        .min_inner_size(700.0, 480.0)
+        .resizable(true)
+        .center()
+        .build()
+    {
+        let hidden = win.clone();
+        win.on_window_event(move |event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = hidden.hide();
+            }
+        });
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
 }
 
 fn show(window: &WebviewWindow) {
@@ -105,33 +233,87 @@ fn install_tray(app: &AppHandle) -> tauri::Result<()> {
     if !tray_library_available() {
         return Ok(());
     }
-    let visible = MenuItem::with_id(app, "visible", "显示 / 隐藏 OmniIsland", true, None::<&str>)?;
-    let expand = MenuItem::with_id(app, "expand", "展开 / 收起", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "退出 OmniIsland", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&visible, &expand, &quit])?;
+
+    #[cfg(target_os = "macos")]
+    let menu = {
+        let settings = MenuItem::with_id(app, "settings", "设置…", true, None::<&str>)?;
+        let visible = MenuItem::with_id(app, "visible", "显示 / 隐藏灵动岛", true, None::<&str>)?;
+        let sep = PredefinedMenuItem::separator(app)?;
+        let quit = MenuItem::with_id(app, "quit", "退出 OmniIsland", true, None::<&str>)?;
+        Menu::with_items(app, &[&settings, &visible, &sep, &quit])?
+    };
+
+    #[cfg(not(target_os = "macos"))]
+    let (menu, autostart_item) = {
+        let expand = MenuItem::with_id(app, "expand", "展开 / 收起灵动岛", true, None::<&str>)?;
+        let visible = MenuItem::with_id(app, "visible", "显示 / 隐藏灵动岛", true, None::<&str>)?;
+        let sep1 = PredefinedMenuItem::separator(app)?;
+        let settings = MenuItem::with_id(app, "settings", "偏好设置与页面编辑…", true, None::<&str>)?;
+        let enabled = app.autolaunch().is_enabled().unwrap_or(false);
+        let autostart = CheckMenuItem::with_id(app, "autostart", "开机自动启动", true, enabled, None::<&str>)?;
+        let updates = MenuItem::with_id(app, "updates", "检查更新…", true, None::<&str>)?;
+        let sep2 = PredefinedMenuItem::separator(app)?;
+        let quit = MenuItem::with_id(app, "quit", "退出 OmniIsland", true, None::<&str>)?;
+        let menu = Menu::with_items(
+            app,
+            &[&expand, &visible, &sep1, &settings, &autostart, &updates, &sep2, &quit],
+        )?;
+        (menu, autostart)
+    };
+
     let mut tray = TrayIconBuilder::with_id("island")
         .tooltip("OmniIsland")
         .menu(&menu)
-        .on_menu_event(|app, event| {
-            let Some(window) = app.get_webview_window("main") else {
-                return;
-            };
-            match event.id.as_ref() {
-                "visible" => {
-                    if window.is_visible().unwrap_or(false)
-                        && !window.is_minimized().unwrap_or(false)
+        .show_menu_on_left_click(false)
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let app = tray.app_handle();
+                if let Some(window) = app.get_webview_window("main") {
+                    interaction::toggle(&window);
+                }
+            }
+        })
+        .on_menu_event(move |app, event| match event.id.as_ref() {
+            "settings" => open_settings_window(app, None),
+            "updates" => open_settings_window(app, Some("updates")),
+            "visible" => {
+                if let Some(window) = app.get_webview_window("main") {
+                    if window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false)
                     {
                         let _ = window.hide();
                     } else {
                         interaction::open_panel(&window);
                     }
                 }
-                "expand" => {
+            }
+            "expand" => {
+                if let Some(window) = app.get_webview_window("main") {
                     interaction::toggle(&window);
                 }
-                "quit" => app.exit(0),
-                _ => {}
             }
+            #[cfg(not(target_os = "macos"))]
+            "autostart" => {
+                let current = app.autolaunch().is_enabled().unwrap_or(false);
+                let next = !current;
+                let res = if next {
+                    app.autolaunch().enable()
+                } else {
+                    app.autolaunch().disable()
+                };
+                if res.is_ok() {
+                    let _ = autostart_item.set_checked(next);
+                }
+            }
+            "quit" => {
+                FORCE_QUIT.store(true, Ordering::Relaxed);
+                app.exit(0);
+            }
+            _ => {}
         });
     if let Some(icon) = app.default_window_icon() {
         tray = tray.icon(icon.clone());
@@ -158,6 +340,12 @@ fn main() {
     }));
     let app = builder
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            None,
+        ))
         .manage(clipboard::Service::start())
         .invoke_handler(tauri::generate_handler![
             window_mode,
@@ -165,6 +353,10 @@ fn main() {
             window_shape,
             window_minimize,
             window_quit,
+            open_settings,
+            app_platform_info,
+            autostart_get,
+            autostart_set,
             interaction::window_interaction,
             interaction::window_engage,
             interaction::window_release,
@@ -177,6 +369,13 @@ fn main() {
             clipboard::clipboard_clear,
             clipboard::clipboard_restore,
             clipboard::shelf_copy_path,
+            weather::weather_fetch,
+            calendar::calendar_available,
+            calendar::calendar_status,
+            calendar::calendar_request_access,
+            calendar::calendar_upsert_event,
+            calendar::calendar_delete_event,
+            agents::agents_usage_snapshot,
         ])
         .on_webview_event(|_, event| {
             use tauri::DragDropEvent::{Drop, Enter, Leave};
@@ -240,12 +439,30 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("failed to initialize OmniIsland");
 
-    app.run(|_app, _event| {
-        #[cfg(target_os = "macos")]
-        if matches!(_event, tauri::RunEvent::Reopen { .. }) {
-            if let Some(window) = _app.get_webview_window("main") {
-                interaction::open_panel(&window);
+    app.run(|app, event| {
+        match event {
+            tauri::RunEvent::ExitRequested { api, .. } => {
+                if !FORCE_QUIT.load(Ordering::Relaxed) {
+                    api.prevent_exit();
+                    if let Some(settings_win) = app.get_webview_window("settings") {
+                        let _ = settings_win.hide();
+                    }
+                    #[cfg(target_os = "macos")]
+                    {
+                        if let Some(main_win) = app.get_webview_window("main") {
+                            interaction::release(&main_win);
+                            platform::show_passive(&main_win);
+                        }
+                        // macOS Command+Q hides from Dock while keeping the process, island, and menu bar tray active.
+                        let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+                    }
+                }
             }
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { .. } => {
+                open_settings_window(app, None);
+            }
+            _ => {}
         }
     });
 }

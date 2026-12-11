@@ -5,38 +5,98 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent } from 'react'
 import { Ear, Icon } from './icons'
 import type { IconName } from './icons'
-import { createDwell, hoverDelay, initialPreferences, parsePreferences } from './interaction'
-import { Settings } from './cards/Settings'
+import {
+  createDwell,
+  hoverDelay,
+  initialPreferences,
+  parsePreferences,
+  SETTINGS_KEY,
+  visibleCardIds,
+} from './interaction'
+import type { IslandCardId, Preferences } from './interaction'
+import { AgentsCard, AgentsCompanion, useAgentsUsage } from './cards/AgentsCard'
+import { CalendarCard, CalendarCompanion, useCalendar } from './cards/CalendarCard'
 import { ClipboardCard } from './cards/ClipboardCard'
 import { Equalizer, MediaCard, useMedia } from './cards/MediaCard'
 import { ShelfCard } from './cards/ShelfCard'
 import { defineCards } from './cards/types'
+import { formatTemp, useWeather, WeatherCard, WeatherCompanion } from './cards/WeatherCard'
 import { message, native, syncShape } from './native'
-import type { IslandState, Mode } from './native'
+import type { IslandState, Mode, PlatformInfo } from './native'
 import { addPaths } from './shelf'
 
 interface CardsContext {
   media: ReturnType<typeof useMedia>
+  weather: ReturnType<typeof useWeather>
+  calendar: ReturnType<typeof useCalendar>
+  agents: ReturnType<typeof useAgentsUsage>
+  prefs: Preferences
+  calendarSupported: boolean
   paths: string[]
   dragging: boolean
   onPicking: (active: boolean) => void
+  onEditingCalendar: (active: boolean) => void
   add: (paths: string[]) => void
   remove: (path: string) => void
   notify: (text: string) => void
+  openCard: (id: IslandCardId) => void
+  openSettingsTab: (tab?: string) => void
 }
 
-const cards = defineCards<CardsContext>(
-  { id: 'media', title: '主页 · 媒体', icon: 'home', render: context => <MediaCard media={context.media} companion={null} /> },
+const allCards = defineCards<CardsContext, IslandCardId>(
   {
-    id: 'shelf', title: '文件架', icon: 'shelf',
+    id: 'media',
+    title: '主页 · 媒体',
+    icon: 'home',
+    render: context => {
+      let companion = null
+      if (context.prefs.homeCompanion === 'weather') {
+        companion = <WeatherCompanion weather={context.weather} unit={context.prefs.weatherUnit}
+          onOpen={() => context.openCard('weather')} />
+      } else if (context.prefs.homeCompanion === 'calendar' && context.calendarSupported) {
+        companion = <CalendarCompanion calendar={context.calendar} onOpen={() => context.openCard('calendar')} />
+      } else if (context.prefs.homeCompanion === 'agents') {
+        companion = <AgentsCompanion usage={context.agents} onOpen={() => context.openCard('agents')} />
+      }
+      return <MediaCard media={context.media} companion={companion} />
+    },
+  },
+  {
+    id: 'shelf',
+    title: '文件架',
+    icon: 'shelf',
     render: context => <ShelfCard paths={context.paths} dragging={context.dragging} add={context.add}
       remove={context.remove} notify={context.notify} onPicking={context.onPicking} />,
   },
   {
-    id: 'clipboard', title: '剪贴板', icon: 'clipboard',
+    id: 'weather',
+    title: '天气',
+    icon: 'weather',
+    render: context => <WeatherCard weather={context.weather} unit={context.prefs.weatherUnit}
+      onOpenSettings={() => context.openSettingsTab('modules')} />,
+  },
+  {
+    id: 'calendar',
+    title: '日历',
+    icon: 'calendar',
+    render: context => <CalendarCard calendar={context.calendar} days={context.prefs.calendarDays}
+      notify={context.notify} onEditingChange={context.onEditingCalendar} />,
+  },
+  {
+    id: 'clipboard',
+    title: '剪贴板',
+    icon: 'clipboard',
     render: (context, active) => <ClipboardCard active={active} notify={context.notify} />,
   },
+  {
+    id: 'agents',
+    title: 'Agent 用量',
+    icon: 'agents',
+    render: context => <AgentsCard usage={context.agents} />,
+  },
 )
+
+const cardMap = Object.fromEntries(allCards.map(c => [c.id, c])) as Record<IslandCardId, (typeof allCards)[number]>
 
 const platformLabels: Record<Mode, string> = {
   mac_top: 'macOS 贴顶',
@@ -50,9 +110,8 @@ type StableState = Exclude<IslandState, 'hud'>
 type Presentation = 'normal' | 'maximized' | 'fullscreen'
 interface SystemHud { label: string; icon: IconName; percent: number }
 interface WindowInfo { mode: Mode; notchWidth: number | null; passthrough: boolean; foregroundDetection: boolean }
-const SETTINGS_KEY = 'omni-island.preferences'
 
-function getPreferences() {
+function getPreferences(): Preferences {
   try { return parsePreferences(localStorage.getItem(SETTINGS_KEY)) }
   catch { return initialPreferences }
 }
@@ -60,17 +119,16 @@ function getPreferences() {
 export function App() {
   const [mode, setMode] = useState<Mode>('floating_window')
   const [notchWidth, setNotchWidth] = useState(0)
+  const [calendarSupported, setCalendarSupported] = useState(true)
   const [prefs, setPrefs] = useState(getPreferences)
   const [canPass, setCanPass] = useState(false)
-  const [canDetect, setCanDetect] = useState(false)
   const [shortcut, setShortcut] = useState(false)
-  const [shortcutStatus, setShortcutStatus] = useState('')
   const [presentation, setPresentation] = useState<Presentation>('normal')
   const [picking, setPicking] = useState(false)
+  const [editingCalendar, setEditingCalendar] = useState(false)
   const [ready, setReady] = useState(false)
   const [layout, setLayout] = useState<IslandState>('compact')
-  const [selected, setSelected] = useState('media')
-  const [menu, setMenu] = useState(false)
+  const [selected, setSelected] = useState<IslandCardId>('media')
   const [hud, setHud] = useState<{ text: string; serial: number; signal?: SystemHud }>({ text: '', serial: 0 })
   const [paths, setPaths] = useState<string[]>([])
   const [dragging, setDragging] = useState(false)
@@ -81,23 +139,40 @@ export function App() {
   const [manual, setManual] = useState(false)
   const hovered = useRef(false)
   const suppressHover = useRef(false)
-  const dragOrigin = useRef<{ state: StableState; card: string } | null>(null)
+  const dragOrigin = useRef<{ state: StableState; card: IslandCardId } | null>(null)
   const hudTimeout = useRef<number | undefined>(undefined)
-  const media = useMedia()
+
   const expanded = layout === 'expanded'
+  const media = useMedia()
+  const weather = useWeather(prefs.weatherCity)
+  const calendar = useCalendar(calendarSupported, prefs.calendarDays)
+  const agents = useAgentsUsage(expanded && selected === 'agents')
+
+  const cards = useMemo(() => {
+    const ids = visibleCardIds(prefs, calendarSupported)
+    return ids.map(id => cardMap[id]).filter(Boolean)
+  }, [prefs, calendarSupported])
+
+  useEffect(() => {
+    if (!cards.some(c => c.id === selected) && cards[0]) {
+      setSelected(cards[0].id)
+    }
+  }, [cards, selected])
+
   const passthrough = prefs.passthrough && canPass && shortcut
   const indicator = prefs.maximizeHint && presentation === 'maximized' && layout === 'compact'
   const capsule = layout === 'compact' ? (indicator ? 'indicator' : 'compact-music') : layout
-  const latest = useRef({ manual, menu, picking, dragging, prefs, passthrough, expanded, selected, layout })
-  latest.current = { manual, menu, picking, dragging, prefs, passthrough, expanded, selected, layout }
+  const busy = picking || dragging || editingCalendar
+  const latest = useRef({ manual, picking, dragging, editingCalendar, prefs, passthrough, expanded, selected, layout })
+  latest.current = { manual, picking, dragging, editingCalendar, prefs, passthrough, expanded, selected, layout }
 
   const change = useCallback((next: StableState) => {
     window.clearTimeout(hudTimeout.current)
     returnTo.current = next
     setLayout(next)
-    setMenu(false)
     if (next === 'compact') {
       setManual(false)
+      setEditingCalendar(false)
       suppressHover.current = hovered.current
       if (native) void invoke('window_release').catch(() => setInputWarning(true))
     }
@@ -107,14 +182,13 @@ export function App() {
     window.clearTimeout(hudTimeout.current)
     setHud(previous => ({ text, serial: previous.serial + 1, signal }))
     setLayout('hud')
-    setMenu(false)
     hudTimeout.current = window.setTimeout(() => setLayout(returnTo.current), 2100)
   }, [])
 
   const notify = showHud
   const dwell = useMemo(() => createDwell(phase => {
     const current = latest.current
-    if (current.picking || current.menu || current.manual || dragOrigin.current ||
+    if (current.picking || current.editingCalendar || current.manual || dragOrigin.current ||
         current.prefs.trigger !== 'hover' || current.passthrough || current.layout === 'hud') return
     if (phase === 'enter' && hovered.current && !suppressHover.current) change('expanded')
     if (phase === 'leave' && !hovered.current) change('compact')
@@ -127,24 +201,15 @@ export function App() {
 
   useEffect(() => {
     dwell.cancel()
-  }, [dwell, prefs.trigger, passthrough, manual, picking, menu])
-
-  useEffect(() => {
-    try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(prefs)) } catch { /* session settings still apply */ }
-  }, [prefs])
+  }, [dwell, prefs.trigger, passthrough, manual, picking, editingCalendar])
 
   useEffect(() => {
     if (!native || !ready) return
     let cancelled = false
     void invoke<boolean>('configure_shortcut', { choice: prefs.shortcut }).then(available => {
-      if (cancelled) return
-      setShortcut(available)
-      setShortcutStatus(!available && prefs.shortcut !== 'off' ? '此环境的全局快捷键不可用，可用托盘呼出。' : '')
-    }).catch(error => {
-      if (!cancelled) {
-        setShortcut(false)
-        setShortcutStatus(message(error))
-      }
+      if (!cancelled) setShortcut(available)
+    }).catch(() => {
+      if (!cancelled) setShortcut(false)
     })
     return () => { cancelled = true }
   }, [prefs.shortcut, ready])
@@ -154,9 +219,9 @@ export function App() {
     void invoke('window_interaction', {
       prefs: { ...prefs, passthrough },
       expanded: expanded || (layout === 'hud' && returnTo.current === 'expanded'),
-      busy: picking || dragging,
+      busy,
     }).catch(() => setInputWarning(true))
-  }, [prefs, passthrough, expanded, layout, picking, dragging, ready])
+  }, [prefs, passthrough, expanded, layout, busy, ready])
 
   const add = useCallback((incoming: string[]) => {
     setPaths(current => addPaths(current, incoming))
@@ -170,16 +235,27 @@ export function App() {
     const delay = hoverDelay(phase, {
       expanded: current.expanded,
       enabled: current.prefs.trigger === 'hover' && !current.passthrough,
-      locked: current.manual || current.menu || current.picking || current.dragging || current.layout === 'hud',
+      locked: current.manual || current.picking || current.editingCalendar || current.dragging || current.layout === 'hud',
       cancelled: suppressHover.current,
     })
     dwell.schedule(phase, delay)
   }, [dwell])
 
   useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === SETTINGS_KEY) setPrefs(parsePreferences(e.newValue))
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [])
+
+  useEffect(() => {
     if (!native) return
     let gone = false
     const subscriptions = [
+      listen<Preferences>('omni:prefs-changed', ({ payload }) => {
+        setPrefs(parsePreferences(JSON.stringify(payload)))
+      }),
       listen<boolean>('island-hover', ({ payload }) => {
         handlePointer(payload ? 'enter' : 'leave')
       }),
@@ -189,17 +265,21 @@ export function App() {
           setManual(true)
           change('expanded')
           requestAnimationFrame(() => document.getElementById(`tab-${latest.current.selected}`)?.focus())
-        } else if (!latest.current.picking && !dragOrigin.current) change('compact')
+        } else if (!latest.current.picking && !latest.current.editingCalendar && !dragOrigin.current) {
+          change('compact')
+        }
       }),
       listen('island-blur', () => {
         const current = latest.current
-        if (current.expanded && !current.picking && !dragOrigin.current &&
-            (current.manual || current.prefs.trigger === 'click')) change('compact')
+        if (current.expanded && !current.picking && !current.editingCalendar && !dragOrigin.current &&
+            (current.manual || current.prefs.trigger === 'click')) {
+          change('compact')
+        }
       }),
       listen<Presentation>('island-presentation', ({ payload }) => setPresentation(payload)),
       listen<number>('island-display', ({ payload }) => setNotchWidth(payload)),
       listen<SystemHud>('island-system-hud', ({ payload }) => {
-        if (!latest.current.menu && !latest.current.picking && !dragOrigin.current) showHud(payload.label, payload)
+        if (!latest.current.picking && !latest.current.editingCalendar && !dragOrigin.current) showHud(payload.label, payload)
       }),
       listen('island-input-warning', () => setInputWarning(true)),
       getCurrentWebview().onDragDropEvent(({ payload }) => {
@@ -227,12 +307,16 @@ export function App() {
       }),
     ]
     for (const subscription of subscriptions) void subscription.catch(() => setInputWarning(true))
+
+    void invoke<PlatformInfo>('app_platform_info').then(info => {
+      if (!gone) setCalendarSupported(info.calendarSupported)
+    }).catch(() => {})
+
     void invoke<WindowInfo>('window_mode').then(value => {
       if (!gone) {
         setMode(value.mode)
         setNotchWidth(value.notchWidth ?? 0)
         setCanPass(value.passthrough)
-        setCanDetect(value.foregroundDetection)
       }
     }).catch(() => setInputWarning(true)).finally(() => {
       if (!gone) setReady(true)
@@ -297,24 +381,13 @@ export function App() {
     requestAnimationFrame(() => compact.current?.focus())
   }
 
-  function windowAction(command: 'window_minimize' | 'window_quit') {
-    if (native) void invoke(command).catch(error => notify(message(error)))
-    setMenu(false)
+  function openSettingsTab(tab?: string) {
+    if (native) void invoke('open_settings', { tab: tab ?? null }).catch(err => notify(message(err)))
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLElement>) {
-    if (event.key === 'Escape') {
-      if (menu) setMenu(false)
-      else if (layout !== 'compact') collapse()
-    }
-    if (event.key === 'F10' || ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'm')) {
-      event.preventDefault()
-      if (event.key === 'F10') {
-        if (layout !== 'expanded') expand(selected, true)
-        setMenu(value => !value)
-      } else {
-        windowAction('window_minimize')
-      }
+    if (event.key === 'Escape' && layout !== 'compact') {
+      collapse()
     }
   }
 
@@ -330,13 +403,34 @@ export function App() {
   }
 
   const context: CardsContext = {
-    media, paths, dragging, add,
+    media,
+    weather,
+    calendar,
+    agents,
+    prefs,
+    calendarSupported,
+    paths,
+    dragging,
+    add,
     remove: path => setPaths(current => current.filter(item => item !== path)),
-    notify, onPicking: active => {
+    notify,
+    onPicking: active => {
       if (active) setManual(true)
       setPicking(active)
     },
+    onEditingCalendar: active => {
+      if (active) setManual(true)
+      setEditingCalendar(active)
+    },
+    openCard: id => {
+      if (cards.some(c => c.id === id)) setSelected(id)
+    },
+    openSettingsTab,
   }
+
+  const codexAgent = agents.data?.agents.find(a => a.id === 'codex')
+  const activeAgentCount = agents.data?.agents.filter(a => a.status === 'active').length ?? 0
+
   return <main className="anchor" data-mode={mode} data-native={native}
     data-notch={notchWidth > 0} data-wide-notch={notchWidth > 160}
     style={{ '--accent': media.accent } as CSSProperties} onKeyDown={onKeyDown}>
@@ -347,7 +441,15 @@ export function App() {
         title={platformLabels[mode]} onClick={() => {
           if (!passthrough) expand(selected, prefs.trigger === 'click')
         }}>
-        {indicator ? <span className="indicator-dots" /> : <>
+        {indicator ? <span className="indicator-dots" /> : prefs.compactDisplay === 'weather' && weather.data ? <>
+          <span className="mini-cover"><Icon name={weather.data.code <= 1 ? 'sun' : 'weather'} size={14} /></span>
+          <span className="compact-metric">{formatTemp(weather.data.tempC, prefs.weatherUnit)}</span>
+        </> : prefs.compactDisplay === 'agents' ? <>
+          <span className="mini-cover"><Icon name="agents" size={14} /></span>
+          <span className="compact-metric">
+            {codexAgent?.primaryQuota ? `${Math.round(codexAgent.primaryQuota.usedPercent)}%` : `${activeAgentCount} 活跃`}
+          </span>
+        </> : <>
           {media.artwork ? <img className="mini-cover" src={media.artwork} alt="" /> :
             <span className="mini-cover"><Icon name="music" size={14} /></span>}
           <Equalizer playing={media.session?.playing ?? false} />
@@ -357,7 +459,7 @@ export function App() {
       <button className={`hud-view ${hud.signal ? 'system-hud' : ''}`} tabIndex={layout === 'hud' ? 0 : -1}
         aria-hidden={layout !== 'hud'} aria-label={`${hud.text}${hud.signal ? ` ${hud.signal.percent}%` : ''}，关闭提示`} title={hud.text}
         onClick={() => change(returnTo.current)}>
-        <span className="hud-icon"><Icon name={hud.signal?.icon ?? "check"} size={16} /></span>
+        <span className="hud-icon"><Icon name={hud.signal?.icon ?? 'check'} size={16} /></span>
         <span className="hud-label" role="status">{hud.text}</span>
         {hud.signal && <span className="hud-percent">{hud.signal.percent}%</span>}
         <span className="hud-track" aria-hidden="true"><span key={hud.serial} style={hud.signal ? { width: `${hud.signal.percent}%` } : undefined} /></span>
@@ -370,13 +472,13 @@ export function App() {
               role="tab" id={`tab-${card.id}`} aria-controls={`panel-${card.id}`} aria-selected={selected === card.id}
               title={card.title} aria-label={card.title}
               tabIndex={selected === card.id ? 0 : -1} onKeyDown={event => onTabKey(event, index)}
-              onClick={() => { setSelected(card.id); setMenu(false) }}>
+              onClick={() => setSelected(card.id)}>
               <Icon name={card.icon} />
             </button>)}
           </div>
           <div className="window-controls">
-            <button className="top-icon-btn" title="设置" aria-label="设置" aria-expanded={menu}
-              onClick={() => setMenu(value => !value)}><Icon name="settings" /></button>
+            <button className="top-icon-btn" title="偏好设置与页面编辑" aria-label="偏好设置与页面编辑"
+              onClick={() => openSettingsTab()}><Icon name="settings" /></button>
           </div>
         </div>
         <div className="card-stage">
@@ -387,9 +489,6 @@ export function App() {
         </div>
         {(mode === 'floating_window' || inputWarning) && native &&
           <div className="platform-note">{inputWarning ? '部分原生窗口能力不可用' : platformLabels[mode]}</div>}
-        {menu && <Settings prefs={prefs} canPass={canPass && shortcut} canDetect={canDetect}
-          shortcutStatus={shortcutStatus} change={setPrefs}
-          minimize={() => windowAction('window_minimize')} quit={() => windowAction('window_quit')} />}
       </div>
     </div>
     <Ear side="right" />

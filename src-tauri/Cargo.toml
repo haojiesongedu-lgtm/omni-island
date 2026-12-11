@@ -1,20 +1,27 @@
 [package]
 name = "omni-island"
-version = "0.1.0"
-description = "OmniIsland desktop island"
+version = "0.2.0"
+description = "OmniIsland — Cross-platform Dynamic Island desktop utility"
 edition = "2021"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+cc = "1"
 
 [dependencies]
 tauri = { version = "~2.12.7", features = ["tray-icon"] }
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-dialog = { version = "~2.8.4", default-features = false, features = ["gtk3"] }
+tauri-plugin-autostart = "2"
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"
 base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["net", "process"] }

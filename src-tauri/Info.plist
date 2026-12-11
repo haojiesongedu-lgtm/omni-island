@@ -4,5 +4,9 @@
 <dict>
   <key>NSAppleEventsUsageDescription</key>
   <string>OmniIsland displays and controls the current track in Music or Spotify when you connect media.</string>
+  <key>NSCalendarsUsageDescription</key>
+  <string>OmniIsland syncs and edits your macOS Calendar events directly from the Dynamic Island.</string>
+  <key>NSCalendarsFullAccessUsageDescription</key>
+  <string>OmniIsland needs Calendar access to display, create, edit, and remove events in sync with macOS Calendar.</string>
 </dict>
 </plist>

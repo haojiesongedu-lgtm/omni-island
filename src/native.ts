@@ -31,6 +31,99 @@ export interface ClipboardSnapshot {
   error: string | null
 }
 
+export interface PlatformInfo {
+  os: 'macos' | 'windows' | 'linux'
+  arch: string
+  version: string
+  autostartSupported: boolean
+  calendarSupported: boolean
+  trayAvailable: boolean
+}
+
+export interface HourlySlot {
+  time: string
+  tempC: number
+  code: number
+}
+
+export interface WeatherSnapshot {
+  city: string
+  condition: string
+  code: number
+  tempC: number
+  feelsLikeC: number
+  highC: number
+  lowC: number
+  humidity: number
+  windKmh: number
+  hourly: HourlySlot[]
+  updatedAt: number
+}
+
+export interface CalendarSource {
+  id: string
+  title: string
+  writable: boolean
+  isDefault: boolean
+  color: string
+}
+
+export interface CalendarEventItem {
+  id: string
+  title: string
+  notes: string
+  location: string
+  calendarId: string
+  calendarTitle: string
+  calendarColor: string
+  writable: boolean
+  allDay: boolean
+  startMs: number
+  endMs: number
+}
+
+export interface CalendarStatus {
+  available: boolean
+  permission: 'authorized' | 'not_determined' | 'denied' | 'restricted' | 'write_only' | 'unsupported'
+  calendars: CalendarSource[]
+  events: CalendarEventItem[]
+}
+
+export interface CalendarUpsertPayload {
+  id?: string
+  title: string
+  notes?: string
+  location?: string
+  calendarId?: string
+  startMs: number
+  endMs: number
+  allDay: boolean
+}
+
+export interface AgentQuota {
+  label: string
+  usedPercent: number
+  resetLabel: string | null
+}
+
+export interface AgentUsage {
+  id: string
+  name: string
+  installed: boolean
+  status: 'active' | 'idle' | 'not_found'
+  todaySessions: number
+  totalTokens: number | null
+  primaryQuota: AgentQuota | null
+  secondaryQuota: AgentQuota | null
+  lastActiveMs: number | null
+  summary: string
+}
+
+export interface AgentsUsageSnapshot {
+  checkedAt: number
+  agents: AgentUsage[]
+}
+
 export function message(error: unknown) {
   return typeof error === 'string' ? error : error instanceof Error ? error.message : '操作失败'
 }
