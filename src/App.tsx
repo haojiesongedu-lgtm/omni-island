@@ -10,13 +10,10 @@ import { Settings } from './cards/Settings'
 import { ClipboardCard } from './cards/ClipboardCard'
 import { Equalizer, MediaCard, useMedia } from './cards/MediaCard'
 import { ShelfCard } from './cards/ShelfCard'
-import { TimerCard } from './cards/TimerCard'
 import { defineCards } from './cards/types'
 import { message, native, syncShape } from './native'
 import type { IslandState, Mode } from './native'
 import { addPaths } from './shelf'
-import { clock, FOCUS_MS, initialTimer, remaining, toggle } from './timer'
-import type { Timer } from './timer'
 
 interface CardsContext {
   media: ReturnType<typeof useMedia>
@@ -26,20 +23,10 @@ interface CardsContext {
   add: (paths: string[]) => void
   remove: (path: string) => void
   notify: (text: string) => void
-  remainingMs: number
-  running: boolean
-  live: boolean
-  openTimer: () => void
-  timerToggle: () => void
-  timerReset: () => void
 }
 
 const cards = defineCards<CardsContext>(
-  { id: 'media', title: '主页 · 媒体', icon: 'home', render: context => <MediaCard media={context.media} companion={context.live ?
-      <button className="companion-timer" onClick={context.openTimer} aria-label="打开专注计时">
-        <Icon name="timer" size={21} /><span>{context.running ? '专注计时' : '专注已暂停'}</span>
-        <strong>{clock(context.remainingMs)}</strong>
-      </button> : null} /> },
+  { id: 'media', title: '主页 · 媒体', icon: 'home', render: context => <MediaCard media={context.media} companion={null} /> },
   {
     id: 'shelf', title: '文件架', icon: 'shelf',
     render: context => <ShelfCard paths={context.paths} dragging={context.dragging} add={context.add}
@@ -48,11 +35,6 @@ const cards = defineCards<CardsContext>(
   {
     id: 'clipboard', title: '剪贴板', icon: 'clipboard',
     render: (context, active) => <ClipboardCard active={active} notify={context.notify} />,
-  },
-  {
-    id: 'timer', title: '计时', icon: 'timer',
-    render: context => <TimerCard left={context.remainingMs} running={context.running}
-      toggle={context.timerToggle} reset={context.timerReset} />,
   },
 )
 
@@ -92,8 +74,6 @@ export function App() {
   const [hud, setHud] = useState<{ text: string; serial: number; signal?: SystemHud }>({ text: '', serial: 0 })
   const [paths, setPaths] = useState<string[]>([])
   const [dragging, setDragging] = useState(false)
-  const [timer, setTimer] = useState<Timer>(initialTimer)
-  const [now, setNow] = useState(Date.now)
   const [inputWarning, setInputWarning] = useState(false)
   const island = useRef<HTMLDivElement>(null)
   const compact = useRef<HTMLButtonElement>(null)
@@ -104,15 +84,12 @@ export function App() {
   const dragOrigin = useRef<{ state: StableState; card: string } | null>(null)
   const hudTimeout = useRef<number | undefined>(undefined)
   const media = useMedia()
-  const left = remaining(timer, now)
-  const running = timer.state === 'running' && left > 0
-  const live = timer.state !== 'idle' && left > 0
   const expanded = layout === 'expanded'
   const passthrough = prefs.passthrough && canPass && shortcut
   const indicator = prefs.maximizeHint && presentation === 'maximized' && layout === 'compact'
-  const capsule = layout === 'compact' ? (live ? 'compact-timer' : indicator ? 'indicator' : 'compact-music') : layout
-  const latest = useRef({ manual, menu, picking, prefs, passthrough, expanded, selected, layout })
-  latest.current = { manual, menu, picking, prefs, passthrough, expanded, selected, layout }
+  const capsule = layout === 'compact' ? (indicator ? 'indicator' : 'compact-music') : layout
+  const latest = useRef({ manual, menu, picking, dragging, prefs, passthrough, expanded, selected, layout })
+  latest.current = { manual, menu, picking, dragging, prefs, passthrough, expanded, selected, layout }
 
   const change = useCallback((next: StableState) => {
     window.clearTimeout(hudTimeout.current)
@@ -181,35 +158,31 @@ export function App() {
     }).catch(() => setInputWarning(true))
   }, [prefs, passthrough, expanded, layout, picking, dragging, ready])
 
-  useEffect(() => {
-    if (timer.state !== 'running') return
-    const update = () => setNow(Date.now())
-    const interval = window.setInterval(update, 200)
-    window.addEventListener('focus', update)
-    document.addEventListener('visibilitychange', update)
-    return () => {
-      window.clearInterval(interval)
-      window.removeEventListener('focus', update)
-      document.removeEventListener('visibilitychange', update)
-    }
-  }, [timer.state])
-
-  useEffect(() => {
-    if (timer.state === 'running' && left === 0) {
-      setTimer({ state: 'idle', left: 0 })
-      notify('专注结束')
-    }
-  }, [timer.state, left, notify])
-
   const add = useCallback((incoming: string[]) => {
     setPaths(current => addPaths(current, incoming))
     notify(incoming.length === 1 ? '已暂存' : '已更新')
   }, [notify])
 
+  const handlePointer = useCallback((phase: 'enter' | 'leave') => {
+    hovered.current = phase === 'enter'
+    if (phase === 'leave') suppressHover.current = false
+    const current = latest.current
+    const delay = hoverDelay(phase, {
+      expanded: current.expanded,
+      enabled: current.prefs.trigger === 'hover' && !current.passthrough,
+      locked: current.manual || current.menu || current.picking || current.dragging || current.layout === 'hud',
+      cancelled: suppressHover.current,
+    })
+    dwell.schedule(phase, delay)
+  }, [dwell])
+
   useEffect(() => {
     if (!native) return
     let gone = false
     const subscriptions = [
+      listen<boolean>('island-hover', ({ payload }) => {
+        handlePointer(payload ? 'enter' : 'leave')
+      }),
       listen<'open' | 'close'>('island-request', ({ payload }) => {
         dwell.cancel()
         if (payload === 'open') {
@@ -268,7 +241,7 @@ export function App() {
       gone = true
       for (const subscription of subscriptions) void subscription.then(unlisten => unlisten()).catch(() => {})
     }
-  }, [add, change, dwell, showHud])
+  }, [add, change, dwell, handlePointer, showHud])
 
   useEffect(() => {
     if (!native || !ready) return
@@ -318,39 +291,10 @@ export function App() {
     requestAnimationFrame(() => document.getElementById(`tab-${card}`)?.focus())
   }
 
-  function pointer(phase: 'enter' | 'leave') {
-    hovered.current = phase === 'enter'
-    if (phase === 'leave') suppressHover.current = false
-    const delay = hoverDelay(phase, {
-      expanded, enabled: prefs.trigger === 'hover' && !passthrough,
-      locked: manual || menu || picking || dragging || layout === 'hud',
-      cancelled: suppressHover.current,
-    })
-    dwell.schedule(phase, delay)
-  }
-
   function collapse() {
     dwell.cancel()
     change('compact')
     requestAnimationFrame(() => compact.current?.focus())
-  }
-
-  function closeTimer() {
-    setTimer(initialTimer)
-    dwell.cancel()
-    change('compact')
-    requestAnimationFrame(() => compact.current?.focus())
-  }
-
-  function switchTimer() {
-    const time = Date.now()
-    setNow(time)
-    setTimer(value => toggle(value, time))
-  }
-
-  function resetTimer() {
-    setTimer(initialTimer)
-    notify('已重置')
   }
 
   function windowAction(command: 'window_minimize' | 'window_quit') {
@@ -391,35 +335,24 @@ export function App() {
     notify, onPicking: active => {
       if (active) setManual(true)
       setPicking(active)
-    }, remainingMs: left, running, live,
-    openTimer: () => setSelected('timer'), timerToggle: switchTimer, timerReset: resetTimer,
+    },
   }
   return <main className="anchor" data-mode={mode} data-native={native}
     data-notch={notchWidth > 0} data-wide-notch={notchWidth > 160}
     style={{ '--accent': media.accent } as CSSProperties} onKeyDown={onKeyDown}>
     <Ear side="left" />
-    <div className={`island ${capsule}`} ref={island} onPointerEnter={() => pointer('enter')} onPointerLeave={() => pointer('leave')}>
+    <div className={`island ${capsule}`} ref={island} onPointerEnter={() => handlePointer('enter')} onPointerLeave={() => handlePointer('leave')}>
       <button ref={compact} className="compact-view compact-expand" tabIndex={layout === 'compact' ? 0 : -1}
-        aria-hidden={layout !== 'compact'} disabled={passthrough && layout === 'compact'} aria-label={live ? '展开专注计时' : '展开 OmniIsland'}
+        aria-hidden={layout !== 'compact'} disabled={passthrough && layout === 'compact'} aria-label="展开 OmniIsland"
         title={platformLabels[mode]} onClick={() => {
-          if (!passthrough) expand(live ? 'timer' : selected, prefs.trigger === 'click')
+          if (!passthrough) expand(selected, prefs.trigger === 'click')
         }}>
-        {indicator && !live ? <span className="indicator-dots" /> : live ? <span className="timer-ring"><Icon name="timer" size={20} /></span> : <>
+        {indicator ? <span className="indicator-dots" /> : <>
           {media.artwork ? <img className="mini-cover" src={media.artwork} alt="" /> :
             <span className="mini-cover"><Icon name="music" size={14} /></span>}
           <Equalizer playing={media.session?.playing ?? false} />
         </>}
       </button>
-      {live && <div className="live-actions" inert={layout !== 'compact' || passthrough}>
-        <div className="live-timer-stack">
-          <span className="live-timer-num" role="timer">{clock(left)}</span>
-          <span className="live-timer-bar" aria-hidden="true"><span style={{ width: `${100 * left / FOCUS_MS}%` }} /></span>
-        </div>
-        <button className="micro-circle-btn timer-pause" aria-label={running ? '暂停计时' : '继续计时'}
-          title={running ? '暂停计时' : '继续计时'} onClick={switchTimer}><Icon name={running ? 'pause' : 'play'} size={12} /></button>
-        <button className="micro-circle-btn" aria-label="结束计时" title="结束计时"
-          onClick={closeTimer}><Icon name="close" size={12} /></button>
-      </div>}
 
       <button className={`hud-view ${hud.signal ? 'system-hud' : ''}`} tabIndex={layout === 'hud' ? 0 : -1}
         aria-hidden={layout !== 'hud'} aria-label={`${hud.text}${hud.signal ? ` ${hud.signal.percent}%` : ''}，关闭提示`} title={hud.text}
@@ -440,13 +373,10 @@ export function App() {
               onClick={() => { setSelected(card.id); setMenu(false) }}>
               <Icon name={card.icon} />
             </button>)}
-            <span className="top-icon-btn agent-slot" title="AI 代理插件槽位" aria-label="AI 代理预留"><Icon name="agents" /></span>
           </div>
           <div className="window-controls">
-            <button className="top-icon-btn" title="收起" aria-label="收起" onClick={collapse}><Icon name="collapse" /></button>
-            <button className="top-icon-btn" title="窗口操作" aria-label="窗口操作" aria-expanded={menu}
+            <button className="top-icon-btn" title="设置" aria-label="设置" aria-expanded={menu}
               onClick={() => setMenu(value => !value)}><Icon name="settings" /></button>
-
           </div>
         </div>
         <div className="card-stage">

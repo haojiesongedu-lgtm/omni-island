@@ -9,7 +9,10 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSProcessInfo, NSString};
 use std::process::Command;
-use tauri::WebviewWindow;
+use std::sync::atomic::{AtomicBool, Ordering};
+use tauri::{Emitter, WebviewWindow};
+
+static LAST_HOVERED: AtomicBool = AtomicBool::new(false);
 
 pub fn initialize(window: &WebviewWindow) -> Option<Mode> {
     let ptr = window.ns_window().ok()?;
@@ -127,6 +130,10 @@ pub fn set_shape(window: &WebviewWindow, _mode: Mode, shape: Shape, passthrough:
     let ignoring = native.ignoresMouseEvents();
     if ignoring == over_island {
         native.setIgnoresMouseEvents(!over_island);
+    }
+    let prev = LAST_HOVERED.swap(over_island, Ordering::Relaxed);
+    if prev != over_island {
+        let _ = window.emit("island-hover", over_island);
     }
     true
 }
