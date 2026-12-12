@@ -1,40 +1,60 @@
 # OmniIsland
 
-跨平台流体灵动岛桌面工具（基于 **Tauri v2 + Rust + TypeScript + React** 构建），支持 **macOS / Windows / Linux**。
+OmniIsland 是常驻桌面顶部的灵动岛。展开后可以控制音乐、暂存文件路径、查看天气、管理日程、恢复剪贴板文本或查看本机 Agent 用量。
 
-## 核心功能（v0.3.2）
+[下载安装](https://github.com/haojiesongedu-lgtm/omni-island/releases/latest) · [v0.3.2 更新说明](docs/releases/v0.3.2.md) · [历史版本](https://github.com/haojiesongedu-lgtm/omni-island/releases) · [开发、验收与发布](docs/maintenance.md)
 
-- **纯黑 / 纯白双纯色主题 + 跟随系统**：支持深色纯黑、浅色纯白两套极简高对比主题，macOS 顶部反向凹圆角随主题无缝切换。
-- **BrimDeck 触发与触控板/滑轮翻页**：默认悬停 150ms 展开 / 移出 260ms 自动收起；展开状态下支持鼠标滚轮与触控板双指上下滑动翻页。
-- **媒体控制 & 封面取色**：支持 macOS Apple Music / Spotify、Windows SMTC、Linux MPRIS2，专辑封面主色驱动动态波形与进度条。
-- **完整双栏天气 & 多城市管理**：支持添加/切换多座关注城市或自动定位，展示体感、湿度、风向、AQI、24h 温度曲线、降水概率及多日预报。
-- **全平台日历日程（含月历表）**：左侧完整月历网格 + 右侧当日日程时间线，支持增删改；macOS 双向同步系统「日历」，Windows / Linux 本地持久化存储。
-- **Agent 用量监控**：自动扫描本机 Codex CLI（含实时 5h/周配额进度与 Token）、Claude Code、Gemini / Antigravity 与 Qoder CLI 的会话活跃度。
-- **文件中转架 & 剪贴板历史**：支持拖放暂存常用文件、默认在内存中记录剪贴板文本历史，支持暂停、清空和一键恢复。
-- **独立设置与页面编辑窗口**：点击齿轮弹出独立窗口（修复离开灵动岛抢焦点消失问题），可自由编排灵动岛页面、主题、主页伴随区与触发行为。
-- **软件内自动更新闭环**：开启「自动检查更新」后，发现新版在展开态与收起态齿轮显示蓝色提示点；点击直接跳转更新确认，选择「是」带进度条下载并自动重启，选择「否」清除提示点并收起齿轮。
-- **三端开机启动与驻留逻辑**：macOS 按 `⌘Q` 仅退出程序坞并常驻顶部菜单栏（右键提供「设置…」与「退出」）；Windows / Linux 支持开机自动启动与系统托盘菜单。
+**升级提醒**　每次启动默认记录新复制的文本。处理敏感信息前，请在「剪贴板」页暂停记录，已有历史可单独清空。
 
-## 本地开发与验证
+## 安装与更新
 
-```bash
-npm install
-npm run typecheck
-npm test
-cargo test --manifest-path src-tauri/Cargo.toml
-npm run tauri -- build
-```
+在 GitHub Releases 的 Assets 中按系统和处理器选一个安装包。
 
-### macOS 日历权限与签名
+| 系统 | 文件名结尾 | 安装方法 |
+| --- | --- | --- |
+| macOS 12+，Apple Silicon | `_aarch64.dmg` | 打开磁盘映像，将应用拖入「应用程序」 |
+| macOS 12+，Intel | `_x64.dmg` | 同上 |
+| Windows x64 | `_x64-setup.exe` | 运行 NSIS 安装向导 |
+| Linux x64 | `_amd64.AppImage` | 保存到固定位置，在文件属性中允许作为程序执行后运行 |
 
-- 从「日历日程」或「设置 → 天气与日历」点击「授权完整访问」。macOS 14 起，EventKit 区分完整访问与仅添加日程。macOS 12–13 使用旧版授权 API。构建需要 macOS 14 或更新的 SDK 来识别两种访问级别，运行要求仍为 macOS 12 起。启动、窗口重新获得焦点和定期刷新只检查权限及可读数据。拒绝、受限或仅添加时，可从应用打开「系统设置 → 隐私与安全性 → 日历」，检查权限后返回应用。
-- 原生桥在同一个串行队列中读写，并在授权变化后重建 EventKit store。两窗口同时请求时共享同一个系统请求。月历使用本地时间的可见网格起止，包含相邻月份的可见日期。旧偏好 `calendarDays` 自动忽略。Windows 与 Linux 继续使用 `calendar_events.json`。
-- `src-tauri/Info.plist` 提供新旧日历用途说明。开发构建由 Tauri 嵌入 plist，打包后可查看 `OmniIsland.app/Contents/Info.plist`。当前发布配置未启用 App Sandbox。若以后启用，需为沙盒构建添加 `com.apple.security.personal-information.calendars` entitlement。 [Apple EventKit 授权迁移](https://developer.apple.com/documentation/technotes/tn3153-adopting-api-changes-for-eventkit-in-ios-macos-and-watchos) · [Apple App Sandbox 日历说明](https://developer.apple.com/documentation/eventkit/accessing-the-event-store)
-- 开发二进制、临时签名（ad hoc）包与 Developer ID 发布包的指定要求可能不同，因此 TCC 可能要求重新授权。应在固定路径使用相同 bundle ID（`com.omniisland.desktop`）及一致的 Developer ID Application 身份验证跨构建行为。默认构建会对整个 .app 使用临时签名。发布时可用 `APPLE_SIGNING_IDENTITY` 指定已配置的 Developer ID 身份。发布工作流中的 `TAURI_SIGNING_PRIVATE_KEY` 用于签署更新制品。 [Tauri macOS 签名](https://v2.tauri.app/distribute/sign/macos/) · [Apple 指定要求](https://developer.apple.com/library/archive/technotes/tn2206/_index.html)
+更新器使用 `latest.json`、`.sig` 和 Mac 的 `.app.tar.gz`，首次安装无需下载这些文件。macOS 默认构建使用临时签名，系统可能阻止打开。请先核对下载来源和系统提示，更新签名不代表 Apple 公证。
 
-### 日历与多城市回归
+应用默认在启动后及每 30 分钟向 GitHub 检查更新。齿轮出现蓝点时点开查看，确认后才下载安装并尝试重启。选择「否，暂不更新」会跳过该版本提醒。可在「设置 → 自动更新」关闭自动检查或点「立即检查更新」。若检查失败，请确认能访问 GitHub Releases。手工升级前先彻底退出，再按上表安装。
 
-1. 在授权测试用户中打开打包版。检查启动和焦点切换无系统授权弹窗。由测试人员点击授权并选择权限。验证仅添加、拒绝、完整访问和外部更改后的复查。限制状态可在已有受管理的环境中验证。
-2. 分别在本机日历和已配置同步账户的一次性测试日历放入跨月、午夜和全天测试项。在月历前后翻页，比较对应日期的条数。仅记录权限及计数。设置 `OMNIISLAND_TRACE=1` 可让应用在终端输出权限状态、日历数及查询返回的日程数。
-3. 两窗口分别搜索「北京」和「Tokyo」，选择候选项，切换并删除当前城市。检查删除后回退到首个保存城市，无保存城市时回退到自动定位。再次选同一候选项应去重。切换窗口和重启后比较两处城市列表及选中状态。可用 `cargo test --manifest-path src-tauri/Cargo.toml public_cities_resolve_and_load_forecasts -- --ignored` 验证公开城市的搜索与预报。
-4. 在岛内打开城市管理，测试输入、候选按钮、滚轮、移出悬停区、切到其他应用再回岛、Esc 及返回按钮。面板期间保留编辑状态，关闭后恢复原收起方式。可在断网后测试搜索失败和重试，再搜索无匹配的字符串。
+## 第一次使用
+
+1. 将指针停在顶部胶囊约 150 毫秒展开，移出约 260 毫秒收起。用导航按钮、滚轮或触控板双指上下滑动翻页，按 Esc 收起。
+2. 点击展开后的齿轮。在「页面与顺序」选择显示的卡片、排列顺序和主页右侧伴随模块，在「主题与外观」切换深浅主题、简体中文、English 或跟随系统。部分原生菜单和数据摘要仍显示中文。
+3. 在「触发与系统」切换悬停或点击。默认全局快捷键为 Mac 上的 `⌘⇧空格` 或 Windows、X11 上的 `Ctrl+Shift+空格`。快捷键冲突时可改用 `Alt+Shift+空格`。开启鼠标穿透后用快捷键呼出。
+4. 找不到岛时，检查菜单栏或托盘的「显示 / 隐藏灵动岛」。Mac 上先退出全屏试试。按 `⌘Q` 会隐藏设置和程序坞图标，彻底退出请右键菜单栏图标选「退出 OmniIsland」。Windows 和 Linux 也可从设置侧栏彻底退出。
+
+## 三个平台有什么不同
+
+| 平台 | 窗口与系统集成 | 媒体 | 日历 |
+| --- | --- | --- | --- |
+| macOS | 贴顶、全屏避让、最大化提示和部分硬件 HUD，菜单栏驻留，应用内无自启动开关 | Apple Music 和 Spotify，仅读取 Apple Music 的本地封面 | 通过 EventKit 读写系统日历 |
+| Windows | Win32 置顶、托盘、可选开机启动 | 通过 SMTC 读取当前媒体会话 | 本机日程 |
+| Linux | X11 需支持输入区域，Wayland 需 `libgtk-layer-shell.so.0` 和合成器支持 layer-shell 协议 v4+。可选自启动，托盘依赖 AppIndicator 库和桌面支持 | 通过会话 D-Bus 读取 MPRIS 播放器，仅加载本地文件封面 | 本机日程 |
+
+原生窗口初始化失败时，会尝试回退到有边框、非置顶的普通窗口。普通窗口和 Wayland Layer Shell 模式均无全局快捷键，鼠标穿透也需要快捷键注册成功。此时请用鼠标操作。Linux 没有托盘时可从岛内齿轮进入设置。
+
+媒体卡为空时，先在支持的播放器中播放一首歌。切歌、进度、封面取色取决于播放器提供的数据和控制能力。Mac 上如果控制失败，请检查「隐私与安全性 → 自动化」中的播放器授权。
+
+## 权限与数据
+
+- **剪贴板**　文本历史仅存内存，最多 24 条，每条不超过 16 KiB。启动或恢复时以当前文本为基准，之后轮询变化。暂停不会清空旧历史，清空历史也不会清除系统剪贴板。点击恢复会写入系统剪贴板。彻底退出后历史消失，重启会重新开启记录。
+- **文件中转架**　拖入文件或点击选择，最多暂存 24 个路径。点击条目复制路径，移除条目不会删除原文件。退出后路径列表清空。
+- **天气和偏好**　在「天气与日历」添加、切换或删除城市。天气页可查看逐小时和多日预报。自动定位通过 ipwho.is 或 ipapi.co 按公网 IP 估算，定位错误可手选城市。Open-Meteo 接收搜索词或经纬度以提供城市搜索、预报和空气质量。断网时请联网后重试。城市、界面偏好和跳过的更新版本保存在本地 WebView 存储。
+- **日历**　Mac 用户在日历页或「天气与日历」点「授权完整访问」。仅添加权限无法读取日程，被拒后可在系统隐私设置的「日历」中调整，再返回应用。编辑和删除会影响实际日历，账户同步由系统管理。Windows 和 Linux 将日程写入应用数据目录的 `calendar_events.json`，不与系统日历同步。
+
+## Agent 数字从哪里来
+
+应用启动时读取一次本机记录，展开 Agent 页时再刷新，停留期间每 30 秒刷新，也可手动刷新。隐藏页面不会关闭启动扫描。扫描不向服务商查询账户余额，刷新失败可能保留上次结果。
+
+| 工具 | 本机来源 | 可以判断的内容 |
+| --- | --- | --- |
+| Codex CLI | `CODEX_HOME/sessions`，未指定时用 `~/.codex/sessions` 下的 JSONL | 按本地日期汇总今日会话和可计算的 Token。按最近活动会话的账户匹配 5 小时和每周额度，账户不明时只取该会话。显示剩余比例及可用的重置时间 |
+| Claude Code | `~/.claude/stats-cache.json` 和 `~/.claude/projects` 下的 JSONL 修改时间 | 缓存中的今日会话数、累计 Token 和最近活动线索，无账户额度 |
+| Gemini / Antigravity、Qoder、Cursor | 命令行程序或部分 macOS 应用目录 | 只检测安装，无法判断会话、Token 或额度 |
+
+「活跃」表示最近 15 分钟内有活动线索。**未知不等于零**。文件不可读、字段缺失、窗口过期或已重置时，相关数字可能缺失。请检查应用进程可见的环境变量和记录目录，在工具产生新记录后刷新。反馈问题时请隐藏会话内容、路径和剪贴板文本。

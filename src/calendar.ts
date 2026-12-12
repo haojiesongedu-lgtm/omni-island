@@ -31,10 +31,21 @@ export const calendarPermissionLabels: Record<CalendarStatus['permission'], stri
   unsupported: '当前无法访问系统日历',
 }
 
+export type CalendarSyncState = 'idle' | 'syncing' | 'synced' | 'error' | 'permission_required'
+
+export type CalendarStatusExtended = CalendarStatus & {
+  syncedAtMs?: number
+}
+
+export type CalendarUpsertExtended = CalendarUpsertPayload & {
+  reminderMinutes?: number | null
+}
+
 export function useCalendar(range?: CalendarRange, enabled = true) {
   const startMs = range?.startMs
   const endMs = range?.endMs
-  const [snapshot, setSnapshot] = useState<{ startMs?: number; endMs?: number; status: CalendarStatus }>()
+  const [snapshot, setSnapshot] = useState<{ startMs?: number; endMs?: number; status: CalendarStatusExtended }>()
+  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [actionError, setActionError] = useState('')
@@ -64,8 +75,13 @@ export function useCalendar(range?: CalendarRange, enabled = true) {
     setLoading(true)
     setError('')
     try {
-      const status = await invoke<CalendarStatus>('calendar_status', { startMs, endMs })
-      if (request === revision.current) setSnapshot({ startMs, endMs, status })
+      const status = await invoke<CalendarStatusExtended>('calendar_status', { startMs, endMs })
+      if (request === revision.current) {
+        setSnapshot({ startMs, endMs, status })
+        if (status.permission === 'authorized') {
+          setLastSyncedAt(typeof status.syncedAtMs === 'number' ? status.syncedAtMs : Date.now())
+        }
+      }
     } catch (err) {
       if (request === revision.current) {
         setSnapshot(undefined)
@@ -154,7 +170,7 @@ export function useCalendar(range?: CalendarRange, enabled = true) {
     catch (err) { setActionError(message(err)) }
   }
 
-  async function saveEvent(payload: CalendarUpsertPayload) {
+  async function saveEvent(payload: CalendarUpsertExtended) {
     const result = await invoke<{ ok: boolean; error?: string }>('calendar_upsert_event', { payload })
     if (!result.ok) throw new Error(result.error || '保存失败')
     await refresh()
@@ -168,6 +184,28 @@ export function useCalendar(range?: CalendarRange, enabled = true) {
     void emit(CALENDAR_CHANGED)
   }
 
-  return { status, loading, error: error || (status?.permission === 'authorized' ? '' : actionError),
-    requesting, refresh, requestAccess, openSettings, saveEvent, deleteEvent }
+  const effectiveError = error || (status?.permission === 'authorized' ? '' : actionError)
+  const syncState: CalendarSyncState = requesting || loading
+    ? 'syncing'
+    : effectiveError
+      ? 'error'
+      : status && status.permission !== 'authorized'
+        ? 'permission_required'
+        : status
+          ? 'synced'
+          : 'idle'
+
+  return {
+    status,
+    loading,
+    error: effectiveError,
+    requesting,
+    syncState,
+    lastSyncedAt,
+    refresh,
+    requestAccess,
+    openSettings,
+    saveEvent,
+    deleteEvent,
+  }
 }

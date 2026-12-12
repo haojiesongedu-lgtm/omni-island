@@ -1,12 +1,31 @@
 import { useEffect, useMemo, useState } from 'react'
 import { CalendarAccess } from '../CalendarAccess'
 import { useCalendar } from '../calendar'
-import { buildMonthGrid, dateKey, eventOnDay, localDayRange, pad } from '../calendarDates'
+import type { CalendarSyncState } from '../calendar'
+import {
+  buildMonthGrid,
+  buildWeekGrid,
+  computeUpcomingReminders,
+  dateKey,
+  eventOnDay,
+  formatReminderCountdown,
+  localDayRange,
+  pad,
+  parseDateKey,
+  stepWeek,
+} from '../calendarDates'
 import { Icon } from '../icons'
 import type { TranslationKey } from '../i18n'
 import { useI18n } from '../locale'
 import { message, native } from '../native'
 import type { CalendarEventItem } from '../native'
+import './calendar-weather.css'
+
+export type CalendarViewMode = 'month' | 'week'
+
+type CalendarEventWithReminder = CalendarEventItem & {
+  reminderMinutes?: number | null
+}
 
 function toLocalTimeStr(ms: number) {
   const d = new Date(ms)
@@ -32,6 +51,24 @@ interface DraftState {
   allDay: boolean
   calendarId: string
   location: string
+  reminderMinutes: number | null
+}
+
+export function formatSyncPill(
+  syncState: CalendarSyncState,
+  nativeSync: boolean,
+  lastSyncedAt: number | null,
+  locale: 'zh-CN' | 'en-US',
+) {
+  const zh = locale === 'zh-CN'
+  if (syncState === 'syncing') return zh ? '同步中…' : 'Syncing…'
+  if (syncState === 'permission_required') return zh ? '需日历权限' : 'Permission needed'
+  if (syncState === 'error') return zh ? '同步失败' : 'Sync failed'
+  const base = nativeSync ? (zh ? 'Mac 日历' : 'Mac Calendar') : (zh ? '本地日程' : 'Local')
+  if (lastSyncedAt) {
+    return `${base} · ${toLocalTimeStr(lastSyncedAt)}`
+  }
+  return base
 }
 
 export function CalendarCard({ active, notify, onEditingChange }: {
@@ -39,18 +76,32 @@ export function CalendarCard({ active, notify, onEditingChange }: {
   notify: (msg: string) => void
   onEditingChange?: (editing: boolean) => void
 }) {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
+  const zh = locale === 'zh-CN'
   const today = new Date()
   const todayKey = dateKey(today)
 
+  const [viewMode, setViewMode] = useState<CalendarViewMode>('month')
   const [cursorMonth, setCursorMonth] = useState(() => ({ year: today.getFullYear(), month: today.getMonth() }))
   const [selectedDay, setSelectedDay] = useState(todayKey)
   const [draft, setDraft] = useState<DraftState | null>(null)
   const [saving, setSaving] = useState(false)
+  const [dismissedReminders, setDismissedReminders] = useState<string[]>([])
+  const [nowMs, setNowMs] = useState(() => Date.now())
 
-  const { cells, range } = useMemo(() => buildMonthGrid(cursorMonth.year, cursorMonth.month), [cursorMonth])
-  const calendar = useCalendar(range, active)
-  const { status, loading, refresh, saveEvent, deleteEvent } = calendar
+  useEffect(() => {
+    if (!active) return
+    setNowMs(Date.now())
+    const timer = window.setInterval(() => setNowMs(Date.now()), 30_000)
+    return () => window.clearInterval(timer)
+  }, [active])
+
+  const monthGrid = useMemo(() => buildMonthGrid(cursorMonth.year, cursorMonth.month), [cursorMonth])
+  const weekGrid = useMemo(() => buildWeekGrid(selectedDay), [selectedDay])
+  const activeRange = viewMode === 'month' ? monthGrid.range : weekGrid.range
+
+  const calendar = useCalendar(activeRange, active)
+  const { status, loading, syncState, lastSyncedAt, refresh, saveEvent, deleteEvent } = calendar
   const canEdit = !native || status?.permission === 'authorized'
   const editing = active && canEdit && draft !== null
   useEffect(() => {
@@ -62,8 +113,13 @@ export function CalendarCard({ active, notify, onEditingChange }: {
     if (permission && permission !== 'authorized') setDraft(null)
   }, [permission])
 
-  const events = status?.events ?? []
+  const events = (status?.events ?? []) as CalendarEventWithReminder[]
   const dayEvents = events.filter(ev => eventOnDay(ev, selectedDay))
+  const reminders = useMemo(
+    () => computeUpcomingReminders(events, nowMs, 15).filter(r => !dismissedReminders.includes(`${r.id}:${r.startMs}`)),
+    [events, nowMs, dismissedReminders],
+  )
+  const topReminder = reminders[0]
 
   if (native && (!canEdit || calendar.requesting)) {
     return <div className="module-empty">
@@ -75,11 +131,22 @@ export function CalendarCard({ active, notify, onEditingChange }: {
   const writableCalendars = (status?.calendars ?? []).filter(c => c.writable)
   const defaultCalId = (writableCalendars.find(c => c.isDefault) ?? writableCalendars[0])?.id ?? ''
 
+  function selectDateKey(key: string) {
+    setSelectedDay(key)
+    const parsed = parseDateKey(key)
+    setCursorMonth({ year: parsed.getFullYear(), month: parsed.getMonth() })
+    setDraft(null)
+  }
+
   function stepMonth(delta: number) {
     const next = new Date(cursorMonth.year, cursorMonth.month + delta, 1)
     setCursorMonth({ year: next.getFullYear(), month: next.getMonth() })
     setSelectedDay(dateKey(next))
     setDraft(null)
+  }
+
+  function stepCalendarWeek(delta: number) {
+    selectDateKey(stepWeek(selectedDay, delta))
   }
 
   function openNew() {
@@ -95,10 +162,11 @@ export function CalendarCard({ active, notify, onEditingChange }: {
       allDay: false,
       calendarId: defaultCalId,
       location: '',
+      reminderMinutes: 15,
     })
   }
 
-  function openEdit(ev: CalendarEventItem) {
+  function openEdit(ev: CalendarEventWithReminder) {
     setDraft({
       id: ev.id,
       title: ev.title,
@@ -108,6 +176,7 @@ export function CalendarCard({ active, notify, onEditingChange }: {
       allDay: ev.allDay,
       calendarId: ev.calendarId || defaultCalId,
       location: ev.location,
+      reminderMinutes: ev.reminderMinutes === undefined ? 15 : ev.reminderMinutes,
     })
   }
 
@@ -142,9 +211,9 @@ export function CalendarCard({ active, notify, onEditingChange }: {
         startMs,
         endMs,
         allDay: draft.allDay,
+        reminderMinutes: draft.allDay ? null : draft.reminderMinutes,
       })
-      setSelectedDay(draft.date)
-      setDraft(null)
+      selectDateKey(draft.date)
       notify(status?.nativeSync ? t('calendar.notify.syncedMac') : t('calendar.notify.savedLocal'))
     } catch (err) {
       notify(message(err))
@@ -171,42 +240,77 @@ export function CalendarCard({ active, notify, onEditingChange }: {
     ? t('calendar.day.labelToday', { month: Number(mStr), day: Number(dStr) })
     : t('calendar.day.label', { month: Number(mStr), day: Number(dStr) })
 
+  const weekSpanLabel = `${weekGrid.startDate.getMonth() + 1}/${weekGrid.startDate.getDate()} – ${weekGrid.endDate.getMonth() + 1}/${weekGrid.endDate.getDate()}`
+  const syncLabel = formatSyncPill(syncState, Boolean(status?.nativeSync), lastSyncedAt, locale)
+
   return <div className="planner-split">
-    {/* Left Column: Full Monthly Calendar Grid (BrimDeck style) */}
+    {/* Left Column: Month / Week Calendar Switcher */}
     <div className="month-panel">
       <div className="month-head">
-        <strong>{t('calendar.month.label', { year: cursorMonth.year, month: cursorMonth.month + 1 })}</strong>
+        <strong>
+          {viewMode === 'month'
+            ? t('calendar.month.label', { year: cursorMonth.year, month: cursorMonth.month + 1 })
+            : weekSpanLabel}
+        </strong>
         <div className="month-nav">
-          <button className="month-btn" title={t('calendar.month.todayTitle')} onClick={() => {
-            setCursorMonth({ year: today.getFullYear(), month: today.getMonth() })
-            setSelectedDay(todayKey)
-            setDraft(null)
-          }}>{t('calendar.month.today')}</button>
-          <button className="month-btn" title={t('calendar.month.prev')} onClick={() => stepMonth(-1)}>‹</button>
-          <button className="month-btn" title={t('calendar.month.next')} onClick={() => stepMonth(1)}>›</button>
+          <div className="cal-view-switch" role="group" aria-label={zh ? '日历视图' : 'Calendar view'}>
+            <button className={viewMode === 'month' ? 'active' : ''} aria-pressed={viewMode === 'month'}
+              onClick={() => setViewMode('month')}>{zh ? '月' : 'M'}</button>
+            <button className={viewMode === 'week' ? 'active' : ''} aria-pressed={viewMode === 'week'}
+              onClick={() => setViewMode('week')}>{zh ? '周' : 'W'}</button>
+          </div>
+          <button className="month-btn" title={t('calendar.month.todayTitle')} onClick={() => selectDateKey(todayKey)}>
+            {t('calendar.month.today')}
+          </button>
+          <button className="month-btn" title={viewMode === 'month' ? t('calendar.month.prev') : (zh ? '上一周' : 'Previous week')}
+            onClick={() => viewMode === 'month' ? stepMonth(-1) : stepCalendarWeek(-1)}>‹</button>
+          <button className="month-btn" title={viewMode === 'month' ? t('calendar.month.next') : (zh ? '下一周' : 'Next week')}
+            onClick={() => viewMode === 'month' ? stepMonth(1) : stepCalendarWeek(1)}>›</button>
         </div>
       </div>
 
-      <div className="month-weekdays">
-        {WEEKDAY_KEYS.map(key => <span key={key}>{t(key)}</span>)}
-      </div>
+      {viewMode === 'month' ? <>
+        <div className="month-weekdays">
+          {WEEKDAY_KEYS.map(key => <span key={key}>{t(key)}</span>)}
+        </div>
 
-      <div className="month-grid">
-        {cells.map(cell => {
-          const hasEv = events.some(ev => eventOnDay(ev, cell.key))
-          const isToday = cell.key === todayKey
-          const isSel = cell.key === selectedDay
-          return <button key={cell.key}
-            className={`day-cell ${cell.inMonth ? '' : 'dim'} ${isToday ? 'today' : ''} ${isSel ? 'selected' : ''}`}
-            onClick={() => { setSelectedDay(cell.key); setDraft(null) }}>
-            <span>{cell.date.getDate()}</span>
-            {hasEv && <i className="day-dot" />}
-          </button>
-        })}
-      </div>
+        <div className="month-grid">
+          {monthGrid.cells.map(cell => {
+            const hasEv = events.some(ev => eventOnDay(ev, cell.key))
+            const isToday = cell.key === todayKey
+            const isSel = cell.key === selectedDay
+            return <button key={cell.key}
+              className={`day-cell ${cell.inMonth ? '' : 'dim'} ${isToday ? 'today' : ''} ${isSel ? 'selected' : ''}`}
+              onClick={() => { setSelectedDay(cell.key); setDraft(null) }}>
+              <span>{cell.date.getDate()}</span>
+              {hasEv && <i className="day-dot" />}
+            </button>
+          })}
+        </div>
+      </> : <>
+        <div className="week-strip" role="list" aria-label={zh ? '本周日期' : 'Week days'}>
+          {weekGrid.cells.map((cell, idx) => {
+            const count = events.filter(ev => eventOnDay(ev, cell.key)).length
+            const isToday = cell.key === todayKey
+            const isSel = cell.key === selectedDay
+            return <button key={cell.key}
+              className={`week-day-btn ${cell.inMonth ? '' : 'dim'} ${isToday ? 'today' : ''} ${isSel ? 'selected' : ''}`}
+              aria-pressed={isSel}
+              onClick={() => selectDateKey(cell.key)}>
+              <span className="week-day-name">{t(WEEKDAY_KEYS[idx] ?? 'calendar.weekday.mon')}</span>
+              <span className="week-day-num">{cell.date.getDate()}</span>
+              {count > 0 && <span className="week-day-count">{count}</span>}
+            </button>
+          })}
+        </div>
+        <div className="week-range-note">
+          <span>{zh ? `本周共 ${events.length} 项日程` : `${events.length} events this week`}</span>
+          <span>{weekGrid.startDate.getFullYear()}</span>
+        </div>
+      </>}
     </div>
 
-    {/* Right Column: Selected Day Agenda & Inline Editor */}
+    {/* Right Column: Selected Day Agenda, Reminders & Inline Editor */}
     <div className="agenda-panel">
       {draft ? <div className="cal-editor">
         <div className="cal-editor-head">
@@ -231,6 +335,14 @@ export function CalendarCard({ active, notify, onEditingChange }: {
             onChange={e => setDraft({ ...draft, calendarId: e.target.value })}>
             {writableCalendars.map(c => <option key={c.id} value={c.id}>{c.title}</option>)}
           </select>}
+          <select className="island-input" aria-label={zh ? '提醒时间' : 'Reminder'} disabled={draft.allDay}
+            value={draft.reminderMinutes === null ? 'none' : String(draft.reminderMinutes)}
+            onChange={e => setDraft({ ...draft, reminderMinutes: e.target.value === 'none' ? null : Number(e.target.value) })}>
+            <option value="none">{zh ? '不提醒' : 'No alert'}</option>
+            <option value="5">{zh ? '提前 5 分钟' : '5m before'}</option>
+            <option value="15">{zh ? '提前 15 分钟' : '15m before'}</option>
+            <option value="30">{zh ? '提前 30 分钟' : '30m before'}</option>
+          </select>
           <label className="cal-allday">
             <input type="checkbox" checked={draft.allDay}
               onChange={e => setDraft({ ...draft, allDay: e.target.checked })} />
@@ -251,7 +363,10 @@ export function CalendarCard({ active, notify, onEditingChange }: {
         <div className="agenda-head">
           <div className="agenda-title-wrap">
             <strong>{selectedLabel}</strong>
-            <span className="agenda-tag">{status?.nativeSync ? t('calendar.source.mac') : t('calendar.source.local')}</span>
+            <span className={`cal-sync-pill ${syncState}`} title={calendar.error || syncLabel}>
+              <i className="cal-sync-dot" aria-hidden="true" />
+              {syncLabel}
+            </span>
           </div>
           <div className="cal-toolbar-actions">
             <button className="pill-btn small primary" onClick={openNew}>{t('calendar.agenda.add')}</button>
@@ -260,6 +375,17 @@ export function CalendarCard({ active, notify, onEditingChange }: {
             </button>
           </div>
         </div>
+
+        {topReminder && <div className={`cal-reminder-banner ${topReminder.status === 'in_progress' ? 'live' : ''}`} role="status">
+          <div className="cal-reminder-text">
+            <span className="cal-reminder-badge">
+              {formatReminderCountdown(topReminder.diffMs, topReminder.status, locale)}
+            </span>
+            <strong title={topReminder.title}>{topReminder.title}</strong>
+          </div>
+          <button className="reminder-dismiss" aria-label={zh ? '忽略此提醒' : 'Dismiss reminder'}
+            onClick={() => setDismissedReminders(prev => [...prev, `${topReminder.id}:${topReminder.startMs}`])}>×</button>
+        </div>}
 
         <div className="agenda-list">
           {dayEvents.length === 0 ? <p className="empty-note">
@@ -285,10 +411,12 @@ export function CalendarCompanion({ calendar, onOpen }: {
   calendar: ReturnType<typeof useCalendar>
   onOpen: () => void
 }) {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
   const { status } = calendar
   const todayKey = dateKey(new Date())
-  const upcoming = (status?.events ?? []).filter(ev => eventOnDay(ev, todayKey)).slice(0, 2)
+  const events = (status?.events ?? []) as CalendarEventWithReminder[]
+  const upcoming = events.filter(ev => eventOnDay(ev, todayKey)).slice(0, 2)
+  const nextReminder = computeUpcomingReminders(events, Date.now(), 15)[0]
   return <button className="companion-card" onClick={onOpen} aria-label={t('calendar.companion.open')}>
     <div className="companion-head">
       <Icon name="calendar" size={16} />
@@ -297,6 +425,9 @@ export function CalendarCompanion({ calendar, onOpen }: {
     {status && status.permission !== 'authorized' ? <>
       <strong>{t('calendar.companion.pending')}</strong>
       <small>{t('calendar.companion.pendingHint')}</small>
+    </> : nextReminder ? <>
+      <strong>{formatReminderCountdown(nextReminder.diffMs, nextReminder.status, locale)}</strong>
+      <small>{nextReminder.title}</small>
     </> : upcoming.length === 0 ? <>
       <strong>{t('calendar.companion.empty')}</strong>
       <small>{t('calendar.companion.emptyHint')}</small>
