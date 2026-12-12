@@ -210,8 +210,6 @@ export function createDwell(callback: (phase: 'enter' | 'leave') => void) {
 
 export const WHEEL_THRESHOLD = 42
 export const WHEEL_GAP_MS = 180
-const WHEEL_REVERSE_MIN = 24
-const WHEEL_REVERSE_THRESHOLD = 60
 
 export function createWheelPager(
   onStep: (delta: -1 | 1) => void,
@@ -241,18 +239,16 @@ export function createWheelPager(
     }
     lastEventAt = now
 
-    if (!latched && axis !== dominantAxis) accum = 0
-    if (!latched) axis = dominantAxis
+    // A pixel stream is one gesture until it goes quiet, including rebound.
+    if (latched) return 0
+    if (axis !== dominantAxis) accum = 0
+    axis = dominantAxis
     const delta = axis === 'y' ? dy : dx
     const direction = delta > 0 ? 1 : -1
-    if (latched && (direction === latched || Math.abs(delta) < WHEEL_REVERSE_MIN)) {
-      accum = 0
-      return 0
-    }
     if (accum && Math.sign(accum) !== direction) accum = 0
     accum += delta
 
-    if (Math.abs(accum) < (latched ? WHEEL_REVERSE_THRESHOLD : WHEEL_THRESHOLD)) return 0
+    if (Math.abs(accum) < WHEEL_THRESHOLD) return 0
     latched = direction
     accum = 0
     onStep(direction)

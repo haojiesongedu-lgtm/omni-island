@@ -9,6 +9,48 @@ use zbus::{
     zvariant::OwnedValue,
 };
 
+#[path = "linux_hud.rs"]
+mod hud;
+pub use hud::monitor_hud;
+#[path = "x11.rs"]
+mod x11;
+pub use x11::{active_window, restore_focus, supports_foreground};
+
+pub fn show_passive(window: &WebviewWindow) {
+    if let Ok(native) = window.gtk_window() {
+        native.set_focus_on_map(false);
+    }
+    let _ = window.show();
+}
+
+pub fn refresh_display(window: &WebviewWindow, follow: bool) -> Option<f64> {
+    let native = window.gtk_window().ok()?;
+    let display = gtk::prelude::WidgetExt::display(&native);
+    let x11 = display.type_().name() == "GdkX11Display";
+    let monitor = if follow && x11 {
+        let (_, x, y) = display.default_seat()?.pointer()?.position();
+        display.monitor_at_point(x, y)
+    } else {
+        None
+    }
+    .or_else(|| display.monitor_at_window(&native.window()?))
+    .or_else(|| display.primary_monitor())?;
+    // GTK positions and input regions share logical coordinates. On Wayland
+    // output assignment and top anchoring belong to the layer compositor.
+    let area = monitor.workarea();
+    let width = area.width().min(super::WIDTH);
+    if native.size() != (width, super::HEIGHT) {
+        native.resize(width, super::HEIGHT);
+    }
+    if x11 {
+        let pos = (area.x() + (area.width() - width) / 2, area.y());
+        if native.position() != pos {
+            native.move_(pos.0, pos.1);
+        }
+    }
+    None
+}
+
 type GtkWindow = *mut gtk::ffi::GtkWindow;
 
 fn setup_layer(window: &gtk::ApplicationWindow) -> Option<()> {

@@ -118,7 +118,10 @@ describe('hover, preferences, theme, and update badge policy', () => {
     now += 20
     expect(pager(0, -32)).toBe(0)
     now += 20
-    expect(pager(0, -32)).toBe(-1)
+    expect(pager(0, -32)).toBe(0)
+    expect(pager(-140, 0)).toBe(0)
+    now += WHEEL_GAP_MS
+    expect(pager(0, -64)).toBe(-1)
     expect(steps).toEqual([1, 1, -1])
   })
 

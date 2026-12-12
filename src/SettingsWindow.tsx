@@ -71,6 +71,8 @@ export function SettingsWindow() {
     autostartSupported: false,
     calendarSupported: true,
     calendarNativeSync: true,
+    globalShortcut: false,
+    foregroundDetection: false,
     trayAvailable: true,
   })
   const resolvedLocale = resolveLocale(prefs.locale, typeof navigator !== 'undefined' ? navigator.language : 'zh-CN')
@@ -448,9 +450,9 @@ export function SettingsWindow() {
           <div className="field-row">
             <div>
               <strong>{t('settings.behavior.shortcut.title')}</strong>
-              <p>{t('settings.behavior.shortcut.desc')}</p>
+              <p>{t(info.globalShortcut ? 'settings.behavior.shortcut.desc' : 'settings.behavior.noShortcut')}</p>
             </div>
-            <select value={prefs.shortcut} onChange={e => {
+            <select disabled={!info.globalShortcut} value={prefs.shortcut} onChange={e => {
               const v = e.target.value
               const shortcut = v === 'alt_space' || v === 'off' ? v : 'shift_space'
               commitPrefs({ ...prefs, shortcut, passthrough: shortcut === 'off' ? false : prefs.passthrough })
@@ -466,16 +468,16 @@ export function SettingsWindow() {
               <strong>{t('settings.behavior.passthrough.title')}</strong>
               <p>{t('settings.behavior.passthrough.desc')}</p>
             </div>
-            <input type="checkbox" checked={prefs.passthrough} disabled={prefs.shortcut === 'off'}
+            <input type="checkbox" checked={prefs.passthrough} disabled={!info.globalShortcut || prefs.shortcut === 'off'}
               onChange={e => commitPrefs({ ...prefs, passthrough: e.target.checked })} />
           </div>
 
           <div className="field-row">
             <div>
               <strong>{t('settings.behavior.fullscreen.title')}</strong>
-              <p>{t('settings.behavior.fullscreen.desc')}</p>
+              <p>{t(info.foregroundDetection ? 'settings.behavior.fullscreen.desc' : 'settings.behavior.noForeground')}</p>
             </div>
-            <input type="checkbox" checked={prefs.avoidFullscreen} disabled={info.os !== 'macos'}
+            <input type="checkbox" checked={prefs.avoidFullscreen} disabled={!info.foregroundDetection}
               onChange={e => commitPrefs({ ...prefs, avoidFullscreen: e.target.checked })} />
           </div>
 
@@ -484,7 +486,7 @@ export function SettingsWindow() {
               <strong>{t('settings.behavior.maximize.title')}</strong>
               <p>{t('settings.behavior.maximize.desc')}</p>
             </div>
-            <input type="checkbox" checked={prefs.maximizeHint} disabled={info.os !== 'macos'}
+            <input type="checkbox" checked={prefs.maximizeHint} disabled={!info.foregroundDetection}
               onChange={e => commitPrefs({ ...prefs, maximizeHint: e.target.checked })} />
           </div>
         </div>

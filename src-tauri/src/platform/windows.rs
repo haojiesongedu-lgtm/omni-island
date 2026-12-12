@@ -57,6 +57,98 @@ pub fn set_shape(window: &WebviewWindow, _mode: Mode, shape: Shape, passthrough:
     true
 }
 
+use crate::interaction::{FrontWindow, Presentation};
+use windows::Win32::{
+    Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST},
+    UI::WindowsAndMessaging::*,
+};
+
+pub fn show_passive(window: &WebviewWindow) {
+    if let Ok(handle) = window.hwnd() {
+        unsafe {
+            let _ = ShowWindow(HWND(handle.0), SW_SHOWNOACTIVATE);
+        }
+    }
+}
+
+pub fn refresh_display(window: &WebviewWindow, follow: bool) -> Option<f64> {
+    let point = follow.then(|| window.cursor_position().ok()).flatten();
+    let target = point
+        .and_then(|p| window.monitor_from_point(p.x, p.y).ok().flatten())
+        .or_else(|| window.current_monitor().ok().flatten())
+        .or_else(|| window.primary_monitor().ok().flatten())?;
+    let area = target.work_area();
+    let scale = target.scale_factor();
+    let width = (f64::from(super::WIDTH) * scale)
+        .round()
+        .min(area.size.width as f64) as u32;
+    let size = tauri::PhysicalSize::new(width, (f64::from(super::HEIGHT) * scale).round() as u32);
+    let position = tauri::PhysicalPosition::new(
+        area.position.x + ((area.size.width - width) / 2) as i32,
+        area.position.y,
+    );
+    // WM_DPICHANGED may resize the HWND as it crosses the monitor boundary.
+    if window.outer_position().ok() != Some(position) {
+        window.set_position(position).ok()?;
+    }
+    if window.inner_size().ok() != Some(size) {
+        window.set_size(size).ok()?;
+    }
+    None
+}
+
+pub fn active_window(window: &WebviewWindow, mode: Mode) -> Option<FrontWindow> {
+    if mode != Mode::Win32 {
+        return None;
+    }
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_invalid() {
+            return None;
+        }
+        let mut pid = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        let own = pid == std::process::id();
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let mut rect = Default::default();
+        let mut presentation = Presentation::Normal;
+        if !own
+            && hwnd != GetShellWindow()
+            && hwnd != GetDesktopWindow()
+            && monitor == MonitorFromWindow(HWND(window.hwnd().ok()?.0), MONITOR_DEFAULTTONEAREST)
+            && GetMonitorInfoW(monitor, &mut info).as_bool()
+            && GetWindowRect(hwnd, &mut rect).is_ok()
+        {
+            presentation =
+                if IsZoomed(hwnd).as_bool() || (rect == info.rcWork && rect != info.rcMonitor) {
+                    Presentation::Maximized
+                } else if rect == info.rcMonitor {
+                    Presentation::Fullscreen
+                } else {
+                    Presentation::Normal
+                };
+        }
+        Some(FrontWindow {
+            own,
+            id: hwnd.0 as isize,
+            presentation,
+        })
+    }
+}
+
+pub fn restore_focus(_: Mode, id: isize) {
+    unsafe {
+        let hwnd = HWND(id as *mut _);
+        if IsWindowVisible(hwnd).as_bool() && !IsIconic(hwnd).as_bool() {
+            let _ = SetForegroundWindow(hwnd);
+        }
+    }
+}
+
 struct Runtime;
 
 impl Runtime {
@@ -185,4 +277,134 @@ pub fn media_artwork(id: &str) -> Option<Vec<u8>> {
     let mut bytes = vec![0; size as usize];
     reader.ReadBytes(&mut bytes).ok()?;
     Some(bytes)
+}
+
+use super::hud::{percent, send, Hud, Icon};
+use windows::Win32::{
+    Media::Audio::{
+        eMultimedia, eRender, Endpoints::IAudioEndpointVolume, IMMDeviceEnumerator,
+        MMDeviceEnumerator,
+    },
+    System::{
+        Com::*,
+        Variant::{VARIANT, VT_UI1},
+        Wmi::*,
+    },
+};
+
+fn endpoint(devices: &IMMDeviceEnumerator) -> WinResult<(String, Hud)> {
+    unsafe {
+        let device = devices.GetDefaultAudioEndpoint(eRender, eMultimedia)?;
+        let volume: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None)?;
+        let muted = volume.GetMute()?.as_bool();
+        let value = if muted {
+            0
+        } else {
+            percent(volume.GetMasterVolumeLevelScalar()?).ok_or_else(windows::core::Error::empty)?
+        };
+        let ptr = device.GetId()?;
+        let id = ptr.to_string();
+        CoTaskMemFree(Some(ptr.0.cast()));
+        Ok((
+            id?,
+            Hud {
+                percent: value,
+                label: if muted { "静音" } else { "音量" },
+                icon: Icon::Speaker,
+            },
+        ))
+    }
+}
+
+// WMI sends actual brightness changes for panels with a brightness provider.
+// A missing provider never produces an initial or synthetic level.
+fn brightness_events(app: &tauri::AppHandle) -> WinResult<()> {
+    use windows::core::{w, BSTR};
+    unsafe {
+        let locator: IWbemLocator = CoCreateInstance(&WbemLocator, None, CLSCTX_INPROC_SERVER)?;
+        let empty = BSTR::new();
+        let services = locator.ConnectServer(
+            &BSTR::from(r"ROOT\WMI"),
+            &empty,
+            &empty,
+            &empty,
+            0,
+            &empty,
+            None,
+        )?;
+        CoSetProxyBlanket(
+            &services,
+            10,
+            0,
+            None,
+            RPC_C_AUTHN_LEVEL_CALL,
+            RPC_C_IMP_LEVEL_IMPERSONATE,
+            None,
+            EOAC_NONE,
+        )?;
+        let events = services.ExecNotificationQuery(
+            &BSTR::from("WQL"),
+            &BSTR::from("SELECT * FROM WmiMonitorBrightnessEvent"),
+            WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY,
+            None,
+        )?;
+        loop {
+            let mut items = [None];
+            let mut count = 0;
+            events.Next(-1, &mut items, &mut count).ok()?;
+            let Some(event) = items[0].take() else {
+                return Ok(());
+            };
+            let mut data = VARIANT::default();
+            event.Get(w!("Brightness"), 0, &mut data, None, None)?;
+            if data.Anonymous.Anonymous.vt == VT_UI1 {
+                let value = data.Anonymous.Anonymous.Anonymous.bVal;
+                if value <= 100 {
+                    send(
+                        app,
+                        Hud {
+                            percent: value,
+                            label: "亮度",
+                            icon: Icon::Sun,
+                        },
+                    );
+                }
+            }
+        }
+    }
+}
+
+pub fn monitor_hud(app: tauri::AppHandle) {
+    use std::{thread, time::Duration};
+    let display = app.clone();
+    thread::spawn(move || {
+        let Ok(_runtime) = Runtime::enter() else {
+            return;
+        };
+        loop {
+            let _ = brightness_events(&display);
+            thread::sleep(Duration::from_secs(60));
+        }
+    });
+    thread::spawn(move || {
+        let Ok(_runtime) = Runtime::enter() else {
+            return;
+        };
+        let mut previous = None;
+        loop {
+            let devices: WinResult<IMMDeviceEnumerator> =
+                unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) };
+            if let Ok(devices) = devices {
+                while let Ok(next) = endpoint(&devices) {
+                    if previous.as_ref().is_some_and(|last| last != &next) {
+                        send(&app, next.1);
+                    }
+                    previous = Some(next);
+                    thread::sleep(Duration::from_millis(350));
+                }
+            }
+            previous = None;
+            thread::sleep(Duration::from_secs(3));
+        }
+    });
 }

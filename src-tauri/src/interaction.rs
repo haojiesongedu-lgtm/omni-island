@@ -32,9 +32,9 @@ pub struct FrontWindow {
     pub presentation: Presentation,
 }
 
+#[cfg(target_os = "macos")]
 pub struct Pointer {
     pub inside: bool,
-    pub down: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -48,6 +48,7 @@ pub enum Trigger {
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Preferences {
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub trigger: Trigger,
     pub passthrough: bool,
     pub avoid_fullscreen: bool,
@@ -75,7 +76,7 @@ pub struct State {
     last_target: Option<isize>,
     presentation: Presentation,
     last_sample: Option<Instant>,
-    previous_down: bool,
+    manual_hidden: bool,
 }
 
 impl State {
@@ -193,6 +194,7 @@ pub fn mark_ready(window: &WebviewWindow) {
         .auto_hidden
     {
         platform::show_passive(window);
+        apply_shape(window);
     }
 }
 
@@ -226,7 +228,9 @@ pub fn window_engage(window: WebviewWindow) -> Result<(), String> {
 
 #[tauri::command]
 pub fn window_release(window: WebviewWindow, keep_expanded: Option<bool>) -> Result<(), String> {
-    dispatch(&window, move |window| release_focus(window, keep_expanded.unwrap_or(false)))
+    dispatch(&window, move |window| {
+        release_focus(window, keep_expanded.unwrap_or(false))
+    })
 }
 
 fn dispatch(
@@ -253,11 +257,26 @@ pub fn engage(window: &WebviewWindow) {
         state.engaged = true;
         state.expanded = true;
         state.auto_hidden = false;
+        state.manual_hidden = false;
     }
     trace(format_args!("explicit panel focus"));
     apply_shape(window);
     crate::show(window);
+    let _ = window.emit("island-visibility", true);
     platform::show_passive(window);
+}
+
+pub fn hide_manually(window: &WebviewWindow) {
+    window
+        .state::<Overlay>()
+        .interaction
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .manual_hidden = true;
+    release(window);
+    let _ = window.hide();
+    let _ = window.emit("island-visibility", false);
+    let _ = window.emit("island-request", "close");
 }
 
 pub fn release(window: &WebviewWindow) {
@@ -310,7 +329,7 @@ pub fn toggle(window: &WebviewWindow) {
         if state.busy {
             return;
         }
-        state.expanded
+        state.expanded && !state.manual_hidden
     };
     if expanded {
         release(window);
@@ -345,16 +364,12 @@ pub fn apply_shape(window: &WebviewWindow) {
 
 fn poll(window: &WebviewWindow) {
     let overlay = window.state::<Overlay>();
-    let shape = *overlay
-        .shape
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let (outside, presentation, hide, reveal) = {
+    let (presentation, hide, reveal) = {
         let mut state = overlay
             .interaction
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        if !state.ready {
+        if !state.ready || state.manual_hidden {
             return;
         }
         let mut presentation = None;
@@ -363,16 +378,27 @@ fn poll(window: &WebviewWindow) {
             .is_none_or(|sample| sample.elapsed() >= Duration::from_millis(160))
         {
             state.last_sample = Some(Instant::now());
-            #[cfg(target_os = "macos")]
-            if !state.expanded && !state.busy {
-                if let Some(notch) = platform::refresh_display(window) {
-                    trace(format_args!("display repositioned notch={notch}"));
-                    let _ = window.emit("island-display", notch);
+            let follow = !state.expanded;
+            let busy = state.busy;
+            drop(state);
+            if !busy && overlay.mode != platform::Mode::FloatingWindow {
+                if let Some(notch) = platform::refresh_display(window, follow) {
+                    let mut old = overlay
+                        .notch_width
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    if old.unwrap_or_default() != notch {
+                        *old = Some(notch);
+                        let _ = window.emit("island-display", notch);
+                    }
                 }
             }
-            if let Some(front) =
-                platform::active_window(window, overlay.mode).filter(|front| !front.own)
-            {
+            let front = platform::active_window(window, overlay.mode);
+            state = overlay
+                .interaction
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(front) = front.filter(|front| !front.own) {
                 state.last_target = Some(front.id);
                 if state.presentation != front.presentation {
                     state.presentation = front.presentation;
@@ -380,27 +406,19 @@ fn poll(window: &WebviewWindow) {
                 }
             }
         }
-        let mut outside = false;
-        if let Some(pointer) = platform::pointer(window, overlay.mode, shape) {
-            outside = pointer.down
-                && !state.previous_down
-                && !pointer.inside
-                && state.expanded
-                && !state.busy
-                && (state.prefs.trigger == Trigger::Click || state.engaged);
-            state.previous_down = pointer.down;
-        }
-        let hide =
-            state.should_hide() && !state.auto_hidden && window.is_visible().unwrap_or(false);
+        let hide = state.should_hide() && !state.auto_hidden;
         let reveal = !state.should_hide() && state.auto_hidden;
         if hide || reveal {
             state.auto_hidden = hide;
         }
-        (outside, presentation, hide, reveal)
+        (presentation, hide, reveal)
     };
     if let Some(presentation) = presentation {
         trace(format_args!("foreground presentation {presentation:?}"));
         let _ = window.emit("island-presentation", presentation);
+    }
+    if hide || reveal {
+        let _ = window.emit("island-visibility", reveal);
     }
     if hide {
         trace(format_args!("fullscreen avoidance hide"));
@@ -410,13 +428,26 @@ fn poll(window: &WebviewWindow) {
         trace(format_args!("fullscreen avoidance reveal"));
         platform::show_passive(window);
     }
-    if outside {
-        trace(format_args!("pointer outside compacted"));
-        // The external click stays with its original recipient.
-        let _ = window.emit("island-request", "close");
-    }
     #[cfg(target_os = "macos")]
     apply_shape(window);
+}
+
+#[cfg(target_os = "macos")]
+pub fn mouse_down(window: &WebviewWindow) {
+    let overlay = window.state::<Overlay>();
+    let shape = *overlay.shape.lock().unwrap_or_else(|e| e.into_inner());
+    let state = overlay
+        .interaction
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if state.expanded
+        && !state.busy
+        && (state.engaged || state.prefs.trigger == Trigger::Click)
+        && platform::pointer(window, overlay.mode, shape).is_some_and(|p| !p.inside)
+    {
+        drop(state);
+        let _ = window.emit("island-request", "close");
+    }
 }
 
 pub fn monitor(window: WebviewWindow) {
@@ -435,7 +466,7 @@ pub fn monitor(window: WebviewWindow) {
                     queued.store(false, Ordering::Relaxed);
                 }
             }
-            std::thread::sleep(Duration::from_millis(12));
+            std::thread::sleep(Duration::from_millis(320));
         });
 }
 

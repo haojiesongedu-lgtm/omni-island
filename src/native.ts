@@ -38,6 +38,8 @@ export interface PlatformInfo {
   autostartSupported: boolean
   calendarSupported: boolean
   calendarNativeSync: boolean
+  foregroundDetection: boolean
+  globalShortcut: boolean
   trayAvailable: boolean
 }
 

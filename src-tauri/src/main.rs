@@ -29,7 +29,7 @@ static FORCE_QUIT: AtomicBool = AtomicBool::new(false);
 struct Overlay {
     mode: Mode,
     shape: Mutex<Shape>,
-    notch_width: Option<f64>,
+    notch_width: Mutex<Option<f64>>,
     interaction: Mutex<interaction::State>,
 }
 
@@ -52,15 +52,17 @@ struct PlatformInfo {
     calendar_supported: bool,
     calendar_native_sync: bool,
     tray_available: bool,
+    foreground_detection: bool,
+    global_shortcut: bool,
 }
 
 #[tauri::command]
 fn window_mode(state: tauri::State<'_, Overlay>) -> WindowInfo {
     WindowInfo {
         mode: state.mode,
-        notch_width: state.notch_width,
+        notch_width: *state.notch_width.lock().unwrap_or_else(|e| e.into_inner()),
         passthrough: state.mode != Mode::FloatingWindow,
-        foreground_detection: cfg!(target_os = "macos") && state.mode != Mode::FloatingWindow,
+        foreground_detection: state.mode.foreground_detection(),
     }
 }
 
@@ -86,6 +88,8 @@ fn app_platform_info(app: AppHandle) -> PlatformInfo {
         calendar_supported: true,
         calendar_native_sync: cfg!(target_os = "macos"),
         tray_available,
+        foreground_detection: app.state::<Overlay>().mode.foreground_detection(),
+        global_shortcut: app.state::<Overlay>().mode.global_shortcut(),
     }
 }
 
@@ -327,7 +331,7 @@ fn install_tray(app: &AppHandle) -> tauri::Result<()> {
                 if let Some(window) = app.get_webview_window("main") {
                     if window.is_visible().unwrap_or(false) && !window.is_minimized().unwrap_or(false)
                     {
-                        let _ = window.hide();
+                        interaction::hide_manually(&window);
                     } else {
                         interaction::open_panel(&window);
                     }
@@ -460,15 +464,14 @@ fn main() {
                 app.manage(Overlay {
                     mode,
                     shape: Mutex::new(shape),
-                    notch_width,
+                    notch_width: Mutex::new(notch_width),
                     interaction: Mutex::new(interaction::State::default()),
                 });
                 interaction::apply_shape(&window);
                 interaction::install_shortcut(app.handle(), mode);
-                #[cfg(target_os = "macos")]
-                platform::macos_hud::monitor(app.handle().clone());
-                #[cfg(target_os = "macos")]
-                if mode.global_shortcut() {
+                platform::hud::monitor(app.handle().clone());
+                if mode != Mode::FloatingWindow {
+                    #[cfg(target_os = "macos")]
                     platform::observe_mouse_motion(window.clone());
                     interaction::monitor(window.clone());
                 }
@@ -479,7 +482,7 @@ fn main() {
                         api.prevent_close();
                         hide_settings(native.app_handle());
                     }
-                    if matches!(event, tauri::WindowEvent::ScaleFactorChanged { .. }) {
+                    if matches!(event, tauri::WindowEvent::ScaleFactorChanged { .. } | tauri::WindowEvent::Resized(_)) {
                         interaction::apply_shape(&native);
                     } else if matches!(event, tauri::WindowEvent::Focused(false)) {
                         let _ = native.emit("island-blur", ());

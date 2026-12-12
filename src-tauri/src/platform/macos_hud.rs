@@ -1,3 +1,4 @@
+use super::hud::{percent, send, Hud, Icon};
 use core_graphics::display::CGDisplay;
 use libloading::Library;
 use objc2::{
@@ -7,29 +8,8 @@ use objc2::{
     sel,
 };
 use objc2_foundation::{NSArray, NSNumber};
-use serde::Serialize;
 use std::{collections::HashMap, ffi::c_void, time::Duration};
-use tauri::{AppHandle, Emitter};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum Icon {
-    Speaker,
-    Headphones,
-    Bluetooth,
-    Display,
-    Airplay,
-    Usb,
-    Sun,
-    Keyboard,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-struct Hud {
-    label: &'static str,
-    percent: u8,
-    icon: Icon,
-}
+use tauri::AppHandle;
 
 #[repr(C)]
 struct AudioAddress {
@@ -93,13 +73,7 @@ fn audio<T: Default>(object: u32, selector: &[u8; 4], scope: &[u8; 4], element: 
     (result == 0 && size == expected).then_some(value)
 }
 
-fn percent(value: f32) -> Option<u8> {
-    (0.0..=1.0)
-        .contains(&value)
-        .then_some((value * 100.0).round() as u8)
-}
-
-fn volume() -> Option<Hud> {
+fn volume() -> Option<(u32, Hud)> {
     let device = audio::<u32>(1, b"dOut", b"glob", 0).filter(|device| *device != 0)?;
     let transport = audio::<u32>(device, b"tran", b"glob", 0)
         .unwrap_or_default()
@@ -126,11 +100,14 @@ fn volume() -> Option<Hud> {
                 Some((left + audio::<f32>(device, b"volm", b"outp", 2).unwrap_or(left)) / 2.0)
             })?
     };
-    Some(Hud {
-        label: if muted { "静音" } else { "音量" },
-        percent: percent(value)?,
-        icon,
-    })
+    Some((
+        device,
+        Hud {
+            label: if muted { "静音" } else { "音量" },
+            percent: percent(value)?,
+            icon,
+        },
+    ))
 }
 
 type GetBrightness = unsafe extern "C" fn(u32, *mut f32) -> i32;
@@ -192,14 +169,6 @@ fn keyboard_levels(client: &AnyObject) -> HashMap<u64, Hud> {
         .collect()
 }
 
-fn send(app: &AppHandle, hud: Hud) {
-    crate::interaction::trace(format_args!(
-        "system HUD {} {}% {:?}",
-        hud.label, hud.percent, hud.icon
-    ));
-    let _ = app.emit("island-system-hud", hud);
-}
-
 pub fn monitor(app: AppHandle) {
     let _ = std::thread::Builder::new()
         .name("omni-system-hud".into())
@@ -229,7 +198,7 @@ pub fn monitor(app: AppHandle) {
                     let audio = volume();
                     if let (Some(before), Some(next)) = (last_volume, audio) {
                         if before != next {
-                            send(&app, next);
+                            send(&app, next.1);
                         }
                     }
                     last_volume = audio;
@@ -259,7 +228,7 @@ pub fn monitor(app: AppHandle) {
                         first = false;
                     }
                 });
-                std::thread::sleep(Duration::from_millis(140));
+                std::thread::sleep(Duration::from_millis(350));
             }
         });
 }

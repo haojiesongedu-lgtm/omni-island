@@ -13,8 +13,8 @@
     "windows": [{
       "label": "main",
       "title": "OmniIsland",
-      "width": 692,
-      "height": 266,
+      "width": 732,
+      "height": 344,
       "resizable": false,
       "decorations": false,
       "transparent": true,

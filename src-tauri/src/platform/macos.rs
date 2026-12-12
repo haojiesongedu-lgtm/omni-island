@@ -55,13 +55,24 @@ pub fn observe_mouse_motion(window: WebviewWindow) {
     use objc2::{rc::Retained, runtime::AnyObject};
     use std::{cell::RefCell, ptr::NonNull};
 
-    let mask = NSEventMask::MouseMoved
+    let mask = NSEventMask::LeftMouseDown
+        | NSEventMask::RightMouseDown
+        | NSEventMask::OtherMouseDown
+        | NSEventMask::MouseMoved
         | NSEventMask::LeftMouseDragged
         | NSEventMask::RightMouseDragged
         | NSEventMask::OtherMouseDragged;
     let global_window = window.clone();
-    let global = RcBlock::new(move |_: NonNull<NSEvent>| {
+    let global = RcBlock::new(move |event: NonNull<NSEvent>| {
         if MainThreadMarker::new().is_some() {
+            if matches!(
+                unsafe { event.as_ref() }.r#type(),
+                objc2_app_kit::NSEventType::LeftMouseDown
+                    | objc2_app_kit::NSEventType::RightMouseDown
+                    | objc2_app_kit::NSEventType::OtherMouseDown
+            ) {
+                crate::interaction::mouse_down(&global_window);
+            }
             crate::interaction::apply_shape(&global_window);
         }
     });
@@ -313,7 +324,6 @@ pub fn pointer(window: &WebviewWindow, _mode: Mode, shape: Shape) -> Option<Poin
     let position = native.mouseLocationOutsideOfEventStream();
     Some(Pointer {
         inside: shape.contains(position.x, native.frame().size.height - position.y),
-        down: NSEvent::pressedMouseButtons() != 0,
     })
 }
 
@@ -475,25 +485,26 @@ pub fn restore_focus(_mode: Mode, id: isize) {
     let _ = previous.activateWithOptions(NSApplicationActivationOptions::empty());
 }
 
-pub fn refresh_display(window: &WebviewWindow) -> Option<f64> {
+pub fn refresh_display(window: &WebviewWindow, follow: bool) -> Option<f64> {
     let native = unsafe { &*window.ns_window().ok()?.cast::<NSWindow>() };
     let position = NSEvent::mouseLocation();
     let main = MainThreadMarker::new()?;
-    let target = NSScreen::screens(main).iter().find(|screen| {
+    let screens = NSScreen::screens(main);
+    let target = screens.iter().find(|screen| {
         let rect = screen.frame();
         position.x >= rect.origin.x
             && position.x < rect.origin.x + rect.size.width
             && position.y >= rect.origin.y
             && position.y < rect.origin.y + rect.size.height
-    })?;
-    let frame = target.frame();
-    if native
-        .screen()
-        .is_some_and(|screen| screen.frame() == frame)
-    {
-        return None;
+    });
+    let target = if follow {
+        target.or_else(|| native.screen())
+    } else {
+        native.screen().or(target)
     }
-    let width = frame.size.width.clamp(260.0, 692.0);
+    .or_else(|| screens.firstObject())?;
+    let frame = target.frame();
+    let width = frame.size.width.clamp(260.0, f64::from(super::WIDTH));
     let mut size = native.frame().size;
     if (size.width - width).abs() > 0.5 {
         size.width = width;
@@ -502,7 +513,10 @@ pub fn refresh_display(window: &WebviewWindow) -> Option<f64> {
     let mut origin = frame.origin;
     origin.x += (frame.size.width - size.width) / 2.0;
     origin.y += frame.size.height - size.height;
-    native.setFrameOrigin(origin);
+    let current = native.frame().origin;
+    if (current.x - origin.x).abs() > 0.5 || (current.y - origin.y).abs() > 0.5 {
+        native.setFrameOrigin(origin);
+    }
     let left = target.auxiliaryTopLeftArea();
     let right = target.auxiliaryTopRightArea();
     Some(if left.size.width > 0.0 && right.size.width > 0.0 {

@@ -1,18 +1,12 @@
 use serde::{Deserialize, Serialize};
 use tauri::WebviewWindow;
 
-#[cfg(target_os = "macos")]
-pub use desktop::{active_window, pointer, restore_focus};
-#[cfg(not(target_os = "macos"))]
-pub fn active_window(_: &WebviewWindow, _: Mode) -> Option<crate::interaction::FrontWindow> {
-    None
-}
-#[cfg(not(target_os = "macos"))]
-pub fn pointer(_: &WebviewWindow, _: Mode, _: Shape) -> Option<crate::interaction::Pointer> {
-    None
-}
-#[cfg(not(target_os = "macos"))]
-pub fn restore_focus(_: Mode, _: isize) {}
+pub const WIDTH: i32 = 732;
+pub const HEIGHT: i32 = 344;
+
+pub use desktop::{active_window, refresh_display, restore_focus, show_passive};
+
+pub mod hud;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -34,7 +28,7 @@ use windows as desktop;
 
 pub use desktop::{media_artwork, media_control, media_snapshot};
 #[cfg(target_os = "macos")]
-pub use desktop::{notch_width, observe_mouse_motion, refresh_display, show_passive};
+pub use desktop::{notch_width, observe_mouse_motion, pointer};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -51,6 +45,18 @@ pub enum Mode {
 }
 
 impl Mode {
+    pub fn foreground_detection(self) -> bool {
+        match self {
+            #[cfg(target_os = "linux")]
+            Mode::X11 => linux::supports_foreground(),
+            #[cfg(target_os = "linux")]
+            Mode::LayerShell => false,
+            Mode::FloatingWindow => false,
+            #[cfg(not(target_os = "linux"))]
+            _ => true,
+        }
+    }
+
     pub fn global_shortcut(self) -> bool {
         match self {
             #[cfg(target_os = "linux")]
@@ -86,8 +92,8 @@ impl Shape {
         .all(|value| value.is_finite() && value >= 0.0)
             && self.width >= 1.0
             && self.height >= 1.0
-            && self.x + self.width <= 693.0
-            && self.y + self.height <= 267.0
+            && self.x + self.width <= f64::from(WIDTH) + 1.0
+            && self.y + self.height <= f64::from(HEIGHT) + 1.0
             && self.top_radius + self.bottom_radius <= self.height + 0.01
             && self.top_radius.max(self.bottom_radius) * 2.0 <= self.width + 0.01
     }
@@ -146,15 +152,10 @@ pub fn fit(window: &WebviewWindow) -> f64 {
         .flatten()
         .or_else(|| window.primary_monitor().ok().flatten())
         .map(|monitor| f64::from(monitor.work_area().size.width) / monitor.scale_factor())
-        .unwrap_or(692.0)
-        .clamp(260.0, 692.0);
-    let _ = window.set_size(tauri::LogicalSize::new(width, 266.0));
+        .unwrap_or(f64::from(WIDTH))
+        .clamp(260.0, f64::from(WIDTH));
+    let _ = window.set_size(tauri::LogicalSize::new(width, f64::from(HEIGHT)));
     width
-}
-
-#[cfg(not(target_os = "macos"))]
-pub fn show_passive(window: &WebviewWindow) {
-    let _ = window.show();
 }
 
 pub fn initialize(window: &WebviewWindow) -> Mode {
