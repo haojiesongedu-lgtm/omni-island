@@ -1128,18 +1128,26 @@ mod tests {
 
     #[test]
     fn shelf_paths_are_validated_before_any_process_is_spawned() {
-        assert!(valid_path("/tmp/notes.txt"));
+        let root = std::env::temp_dir();
+        let notes = root.join("notes.txt").to_string_lossy().into_owned();
+        let path_a = root.join("a").to_string_lossy().into_owned();
+        let path_b = root.join("b").to_string_lossy().into_owned();
+        let gone = root
+            .join("omni-island-does-not-exist-4f1c")
+            .to_string_lossy()
+            .into_owned();
+        assert!(valid_path(&notes));
         assert!(!valid_path("notes.txt"));
         assert!(!valid_path(""));
         assert_eq!(
-            join_paths(&["/tmp/a".to_string(), "/tmp/b".to_string()]).unwrap(),
-            "/tmp/a\n/tmp/b"
+            join_paths(&[path_a.clone(), path_b.clone()]).unwrap(),
+            format!("{path_a}\n{path_b}")
         );
         assert!(join_paths(&[]).is_err());
         assert!(join_paths(&["relative".to_string()]).is_err());
-        let missing = open_one("/tmp/omni-island-does-not-exist-4f1c");
+        let missing = open_one(&gone);
         assert!(missing.is_err());
-        let report = open_all(&["/tmp/omni-island-does-not-exist-4f1c".to_string()]);
+        let report = open_all(&[gone]);
         assert_eq!(report.opened, 0);
         assert_eq!(report.failed.len(), 1);
     }
