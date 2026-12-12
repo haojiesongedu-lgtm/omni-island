@@ -14,6 +14,8 @@ pub struct CalendarUpsertPayload {
     pub start_ms: f64,
     pub end_ms: f64,
     pub all_day: bool,
+    #[serde(default)]
+    pub reminder_minutes: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -52,6 +54,10 @@ mod imp {
         let mut val = unsafe { take_json(omni_cal_status_json(start, end)) }?;
         if let Some(obj) = val.as_object_mut() {
             obj.insert("nativeSync".into(), serde_json::Value::Bool(true));
+            obj.insert(
+                "syncedAtMs".into(),
+                serde_json::Value::Number(chrono::Utc::now().timestamp_millis().into()),
+            );
         }
         crate::interaction::trace(format_args!(
             "calendar permission={} calendars={} events={}",
@@ -117,6 +123,8 @@ mod imp {
         all_day: bool,
         start_ms: f64,
         end_ms: f64,
+        #[serde(default)]
+        reminder_minutes: Option<u32>,
     }
 
     fn store_path(app: &AppHandle) -> Result<PathBuf, String> {
@@ -141,12 +149,16 @@ mod imp {
         fs::write(path, json).map_err(|e| e.to_string())
     }
 
-    pub fn status(app: &AppHandle, _range: Option<(f64, f64)>) -> Result<serde_json::Value, String> {
+    pub fn status(app: &AppHandle, range: Option<(f64, f64)>) -> Result<serde_json::Value, String> {
         let mut events = load_events(app);
+        if let Some((start, end)) = range {
+            events.retain(|ev| crate::calendar::overlaps_range(ev.start_ms, ev.end_ms, start, end));
+        }
         events.sort_by(|a, b| a.start_ms.partial_cmp(&b.start_ms).unwrap_or(std::cmp::Ordering::Equal));
         Ok(serde_json::json!({
             "available": true,
             "nativeSync": false,
+            "syncedAtMs": chrono::Utc::now().timestamp_millis(),
             "calendarCount": 1,
             "permission": "authorized",
             "calendars": [{
@@ -194,6 +206,7 @@ mod imp {
             all_day: payload.all_day,
             start_ms: payload.start_ms,
             end_ms,
+            reminder_minutes: payload.reminder_minutes,
         };
         if let Some(existing) = events.iter_mut().find(|e| e.id == id) {
             *existing = record;
@@ -226,6 +239,16 @@ mod imp {
             error: None,
         })
     }
+}
+
+pub fn overlaps_range(ev_start: f64, ev_end: f64, range_start: f64, range_end: f64) -> bool {
+    if ev_start >= range_end {
+        return false;
+    }
+    if ev_end <= range_start {
+        return ev_start == ev_end && ev_start >= range_start;
+    }
+    true
 }
 
 #[tauri::command]
@@ -290,4 +313,31 @@ pub async fn calendar_delete_event(app: AppHandle, id: String) -> Result<Calenda
     tauri::async_runtime::spawn_blocking(move || imp::delete(&app, &id))
         .await
         .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn range_overlap_handles_boundaries_and_cross_month_spans() {
+        let start = 1_000.0;
+        let end = 2_000.0;
+        assert!(overlaps_range(500.0, 1_500.0, start, end));
+        assert!(overlaps_range(1_500.0, 2_500.0, start, end));
+        assert!(overlaps_range(1_000.0, 1_000.0, start, end));
+        assert!(!overlaps_range(500.0, 1_000.0, start, end));
+        assert!(!overlaps_range(2_000.0, 2_500.0, start, end));
+    }
+
+    #[test]
+    fn upsert_payload_defaults_reminder_minutes_when_omitted() {
+        let legacy = r#"{"title":"Standup","startMs":1000,"endMs":2000,"allDay":false}"#;
+        let parsed: CalendarUpsertPayload = serde_json::from_str(legacy).expect("legacy payload");
+        assert_eq!(parsed.reminder_minutes, None);
+
+        let with_rem = r#"{"title":"Standup","startMs":1000,"endMs":2000,"allDay":false,"reminderMinutes":15}"#;
+        let parsed2: CalendarUpsertPayload = serde_json::from_str(with_rem).expect("reminder payload");
+        assert_eq!(parsed2.reminder_minutes, Some(15));
+    }
 }
