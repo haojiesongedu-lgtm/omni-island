@@ -32,6 +32,16 @@ pub struct WeatherCityCandidate {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct WeatherAlert {
+    pub source: String,
+    pub level: String, // "advisory" | "watch" | "warning"
+    pub title: String,
+    pub description: String,
+    pub effective_until: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WeatherSnapshot {
     pub city: String,
     pub condition: String,
@@ -51,6 +61,11 @@ pub struct WeatherSnapshot {
     pub precip_hint: String,
     pub hourly: Vec<HourlySlot>,
     pub daily: Vec<DailySlot>,
+    pub authoritative_alerts_available: bool,
+    pub authoritative_alerts_source: Option<String>,
+    pub authoritative_alerts_note: Option<String>,
+    pub authoritative_alerts: Vec<WeatherAlert>,
+    pub local_advisories: Vec<WeatherAlert>,
     pub updated_at: i64,
 }
 
@@ -350,6 +365,17 @@ pub async fn weather_fetch(city: Option<String>, location: Option<WeatherCityCan
             .unwrap_or_else(|| "–:––".into())
     };
 
+    let (authoritative_alerts_available, authoritative_alerts_source, authoritative_alerts_note, authoritative_alerts) =
+        fetch_authoritative_alerts(&client, lat, lon).await;
+    let local_advisories = compute_local_advisories(
+        data.current.temperature_2m,
+        data.current.weather_code,
+        data.current.wind_speed_10m,
+        aqi,
+        uv_index,
+        &hourly,
+    );
+
     Ok(WeatherSnapshot {
         city: label,
         condition: describe_wmo(data.current.weather_code).into(),
@@ -369,8 +395,190 @@ pub async fn weather_fetch(city: Option<String>, location: Option<WeatherCityCan
         precip_hint,
         hourly,
         daily,
+        authoritative_alerts_available,
+        authoritative_alerts_source,
+        authoritative_alerts_note,
+        authoritative_alerts,
+        local_advisories,
         updated_at: chrono::Utc::now().timestamp_millis(),
     })
+}
+
+pub fn is_nws_region(lat: f64, lon: f64) -> bool {
+    (18.0..=72.0).contains(&lat) && (-180.0..=-64.0).contains(&lon)
+}
+
+#[derive(serde::Deserialize)]
+struct NwsResponse {
+    features: Option<Vec<NwsFeature>>,
+}
+
+#[derive(serde::Deserialize)]
+struct NwsFeature {
+    properties: Option<NwsProperties>,
+}
+
+#[derive(serde::Deserialize)]
+struct NwsProperties {
+    event: Option<String>,
+    severity: Option<String>,
+    headline: Option<String>,
+    expires: Option<String>,
+}
+
+async fn fetch_authoritative_alerts(
+    client: &reqwest::Client,
+    lat: f64,
+    lon: f64,
+) -> (bool, Option<String>, Option<String>, Vec<WeatherAlert>) {
+    if !is_nws_region(lat, lon) {
+        return (
+            false,
+            None,
+            Some("当前地区暂未接入权威气象预警源".into()),
+            Vec::new(),
+        );
+    }
+
+    let url = format!("https://api.weather.gov/alerts/active?point={lat:.4},{lon:.4}");
+    let resp = client
+        .get(&url)
+        .header("Accept", "application/geo+json")
+        .timeout(Duration::from_secs(4))
+        .send()
+        .await;
+
+    let Ok(resp) = resp else {
+        return (
+            false,
+            None,
+            Some("权威气象预警源暂不可达".into()),
+            Vec::new(),
+        );
+    };
+    if !resp.status().is_success() {
+        return (
+            false,
+            None,
+            Some("当前地区暂未接入权威气象预警源".into()),
+            Vec::new(),
+        );
+    }
+    let Ok(parsed) = resp.json::<NwsResponse>().await else {
+        return (
+            false,
+            None,
+            Some("权威气象预警解析失败".into()),
+            Vec::new(),
+        );
+    };
+
+    let alerts = parsed
+        .features
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|f| f.properties)
+        .take(5)
+        .map(|p| {
+            let sev = p.severity.unwrap_or_default().to_lowercase();
+            let level = if sev == "extreme" || sev == "severe" {
+                "warning"
+            } else if sev == "moderate" {
+                "watch"
+            } else {
+                "advisory"
+            };
+            WeatherAlert {
+                source: "NOAA / NWS".into(),
+                level: level.into(),
+                title: p.event.unwrap_or_else(|| "气象预警".into()),
+                description: p.headline.unwrap_or_default(),
+                effective_until: p.expires,
+            }
+        })
+        .collect();
+
+    (true, Some("NOAA / NWS".into()), None, alerts)
+}
+
+pub fn compute_local_advisories(
+    temp_c: f64,
+    code: i32,
+    wind_kmh: f64,
+    aqi: Option<i32>,
+    uv_index: Option<f64>,
+    hourly: &[HourlySlot],
+) -> Vec<WeatherAlert> {
+    let mut out = Vec::new();
+    if code >= 95 {
+        out.push(WeatherAlert {
+            source: "本地阈值提示".into(),
+            level: "warning".into(),
+            title: "雷暴天气提示".into(),
+            description: "当前预报存在雷暴活动，外出请注意防雷避雨。".into(),
+            effective_until: None,
+        });
+    }
+    if temp_c >= 35.0 {
+        out.push(WeatherAlert {
+            source: "本地阈值提示".into(),
+            level: "warning".into(),
+            title: "高温提示".into(),
+            description: format!("当前气温 {:.0}°C，注意防暑降温。", temp_c),
+            effective_until: None,
+        });
+    } else if temp_c <= 0.0 {
+        out.push(WeatherAlert {
+            source: "本地阈值提示".into(),
+            level: "advisory".into(),
+            title: "低温结冰提示".into(),
+            description: format!("当前气温 {:.0}°C，注意防寒与路面结冰。", temp_c),
+            effective_until: None,
+        });
+    }
+    if wind_kmh >= 45.0 {
+        out.push(WeatherAlert {
+            source: "本地阈值提示".into(),
+            level: "watch".into(),
+            title: "大风提示".into(),
+            description: format!("风速约 {:.0} km/h，注意高空坠物与出行安全。", wind_kmh),
+            effective_until: None,
+        });
+    }
+    if let Some(peak) = hourly.iter().max_by_key(|s| s.precip_prob) {
+        if peak.precip_prob >= 70 {
+            out.push(WeatherAlert {
+                source: "本地阈值提示".into(),
+                level: "advisory".into(),
+                title: "强降水概率提示".into(),
+                description: format!("{} 附近降水概率达 {}%，建议携带雨具。", peak.time, peak.precip_prob),
+                effective_until: None,
+            });
+        }
+    }
+    if let Some(uv) = uv_index {
+        if uv >= 8.0 {
+            out.push(WeatherAlert {
+                source: "本地阈值提示".into(),
+                level: "advisory".into(),
+                title: "强紫外线提示".into(),
+                description: format!("当前紫外线指数 {:.1}，建议做好防晒。", uv),
+                effective_until: None,
+            });
+        }
+    }
+    if let Some(score) = aqi {
+        if score >= 80 {
+            out.push(WeatherAlert {
+                source: "本地阈值提示".into(),
+                level: "advisory".into(),
+                title: "空气质量偏高提示".into(),
+                description: format!("当前 EU AQI 为 {score}，敏感人群减少户外剧烈运动。"),
+                effective_until: None,
+            });
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -404,5 +612,33 @@ mod tests {
         assert_eq!(describe_wmo(63), "降雨");
         assert_eq!(describe_wmo(95), "雷暴");
         assert_eq!(wind_compass(45.0), "东北");
+    }
+
+    #[test]
+    fn local_advisories_trigger_only_above_thresholds_and_mark_local_source() {
+        let calm = vec![HourlySlot {
+            time: "14:00".into(),
+            temp_c: 22.0,
+            code: 0,
+            precip_prob: 10,
+        }];
+        assert!(compute_local_advisories(22.0, 0, 12.0, Some(25), Some(3.0), &calm).is_empty());
+
+        let stormy = vec![HourlySlot {
+            time: "16:00".into(),
+            temp_c: 36.0,
+            code: 95,
+            precip_prob: 85,
+        }];
+        let advisories = compute_local_advisories(36.0, 95, 50.0, Some(90), Some(9.2), &stormy);
+        assert!(advisories.len() >= 5);
+        assert!(advisories.iter().all(|a| a.source == "本地阈值提示"));
+    }
+
+    #[test]
+    fn nws_region_distinguishes_us_from_non_us_coordinates() {
+        assert!(is_nws_region(37.7749, -122.4194)); // San Francisco
+        assert!(!is_nws_region(39.9042, 116.4074)); // Beijing
+        assert!(!is_nws_region(35.6762, 139.6503)); // Tokyo
     }
 }

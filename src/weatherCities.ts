@@ -3,8 +3,46 @@ import type { WeatherCityCandidate } from './native'
 
 const MAX_CITIES = 12
 
-export function cityLabel(city: string, locations: Preferences['weatherLocations']) {
-  return city ? locations[city]?.name ?? city : '自动定位'
+export function cityLabel(
+  city: string,
+  locations: Preferences['weatherLocations'],
+  autoLabel = '自动定位',
+) {
+  return city ? locations[city]?.name ?? city : autoLabel
+}
+
+export interface HourlyTrendSummary {
+  deltaText: string
+  peakRainText: string
+  minTemp: number
+  maxTemp: number
+}
+
+export function summarizeHourlyTrend(
+  hourly: ReadonlyArray<{ time: string; tempC: number; precipProb: number }>,
+  unit: 'C' | 'F',
+  locale: 'zh-CN' | 'en-US',
+): HourlyTrendSummary | null {
+  if (!hourly.length) return null
+  const toUnit = (c: number) => (unit === 'F' ? c * 9 / 5 + 32 : c)
+  const temps = hourly.map(h => toUnit(h.tempC))
+  const first = temps[0] ?? 0
+  const last = temps[temps.length - 1] ?? first
+  const delta = Math.round(last - first)
+  const minTemp = Math.round(Math.min(...temps))
+  const maxTemp = Math.round(Math.max(...temps))
+  const unitSym = unit === 'F' ? '°F' : '°C'
+  const zh = locale === 'zh-CN'
+  const deltaText = delta >= 2
+    ? (zh ? `升温 +${delta}${unitSym}` : `Warming +${delta}${unitSym}`)
+    : delta <= -2
+      ? (zh ? `降温 ${delta}${unitSym}` : `Cooling ${delta}${unitSym}`)
+      : (zh ? `气温平稳 (${minTemp}°~${maxTemp}°)` : `Steady (${minTemp}°–${maxTemp}°)`)
+  const peak = hourly.reduce((best, item) => (item.precipProb > best.precipProb ? item : best), hourly[0]!)
+  const peakRainText = peak.precipProb >= 30
+    ? (zh ? `${peak.time} 最高降水 ${peak.precipProb}%` : `Peak rain ${peak.precipProb}% at ${peak.time}`)
+    : (zh ? '降水概率低' : 'Low rain risk')
+  return { deltaText, peakRainText, minTemp, maxTemp }
 }
 
 function cityKey(city: string) {

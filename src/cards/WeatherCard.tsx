@@ -2,12 +2,29 @@ import { invoke } from '@tauri-apps/api/core'
 import { useCallback, useEffect, useState } from 'react'
 import { WeatherCityManager } from '../WeatherCityManager'
 import type { Preferences } from '../interaction'
-import { latestRequest } from '../weatherCities'
+import { cityLabel, latestRequest, summarizeHourlyTrend } from '../weatherCities'
 import type { CityAction } from '../weatherCities'
 import { Icon } from '../icons'
 import { useI18n } from '../locale'
 import { message, native } from '../native'
 import type { WeatherCityCandidate, WeatherSnapshot } from '../native'
+import './calendar-weather.css'
+
+export interface WeatherAlertItem {
+  source: string
+  level: 'advisory' | 'watch' | 'warning' | string
+  title: string
+  description: string
+  effectiveUntil?: string | null
+}
+
+export type WeatherSnapshotExtended = WeatherSnapshot & {
+  authoritativeAlertsAvailable?: boolean
+  authoritativeAlertsSource?: string | null
+  authoritativeAlertsNote?: string | null
+  authoritativeAlerts?: WeatherAlertItem[]
+  localAdvisories?: WeatherAlertItem[]
+}
 
 export function formatTemp(tempC: number, unit: 'C' | 'F') {
   const val = unit === 'F' ? tempC * 9 / 5 + 32 : tempC
@@ -23,10 +40,11 @@ function formatDayLabel(iso: string, idx: number) {
 
 export function useWeather(city: string, location: WeatherCityCandidate | undefined, enabled: boolean) {
   const { id, name, region, latitude, longitude } = location ?? {}
-  const [snapshot, setSnapshot] = useState<{ city: string; data: WeatherSnapshot }>()
+  const [snapshot, setSnapshot] = useState<{ city: string; data: WeatherSnapshotExtended }>()
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [requests] = useState(latestRequest)
+  const data = snapshot?.city === city ? snapshot.data : null
 
   const refresh = useCallback(async () => {
     if (!native || !enabled) return
@@ -34,27 +52,32 @@ export function useWeather(city: string, location: WeatherCityCandidate | undefi
     setLoading(true)
     setError('')
     try {
-      const pinned = id === undefined ? undefined : { id, name, region, latitude, longitude }
-      const data = await invoke<WeatherSnapshot>('weather_fetch', { city: city.trim() || null, location: pinned })
-      if (current()) setSnapshot({ city, data })
+      const pinned = id !== undefined && name !== undefined && region !== undefined &&
+        latitude !== undefined && longitude !== undefined
+        ? { id, name, region, latitude, longitude }
+        : undefined
+      const res = await invoke<WeatherSnapshotExtended>('weather_fetch', {
+        city: city || undefined,
+        location: pinned,
+      })
+      if (current()) setSnapshot({ city, data: res })
     } catch (err) {
       if (current()) setError(message(err))
     } finally {
       if (current()) setLoading(false)
     }
-  }, [city, enabled, id, name, region, latitude, longitude, requests])
+  }, [city, id, name, region, latitude, longitude, enabled, requests])
 
   useEffect(() => {
     if (!enabled) return
     void refresh()
-    const timer = window.setInterval(() => void refresh(), 20 * 60 * 1000)
+    const timer = window.setInterval(() => void refresh(), 20 * 60_000)
     return () => {
       requests.invalidate()
       window.clearInterval(timer)
     }
-  }, [enabled, refresh, requests])
+  }, [refresh, enabled, requests])
 
-  const data = snapshot?.city === city ? snapshot.data : null
   return { data, loading, error, refresh }
 }
 
@@ -71,10 +94,11 @@ export function WeatherCard({
   onPickerChange: (active: boolean) => void
   onCityChange: (action: CityAction) => void
 }) {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
+  const zh = locale === 'zh-CN'
   const { data, loading, error, refresh } = weather
   const { weatherUnit: unit } = prefs
-  const [subTab, setSubTab] = useState<'hourly' | 'daily' | 'details'>('hourly')
+  const [subTab, setSubTab] = useState<'hourly' | 'daily' | 'alerts' | 'details'>('hourly')
 
   if (cityPicker) {
     return <WeatherCityManager prefs={prefs} onChange={onCityChange} onClose={() => onPickerChange(false)} />
@@ -96,24 +120,34 @@ export function WeatherCard({
     </div>
   }
 
-  // Build SVG polyline for hourly temp chart
+  // Build SVG polyline & subtle area for hourly temperature trend
   const temps = data.hourly.map(s => (unit === 'F' ? s.tempC * 9 / 5 + 32 : s.tempC))
   const minT = Math.min(...temps)
   const maxT = Math.max(...temps)
   const spanT = Math.max(2, maxT - minT)
   const count = Math.max(1, data.hourly.length)
   const svgW = 312
-  const svgH = 62
+  const svgH = 58
   const pts = data.hourly.map((slot, idx) => {
     const val = unit === 'F' ? slot.tempC * 9 / 5 + 32 : slot.tempC
     const x = count === 1 ? svgW / 2 : 16 + (idx / (count - 1)) * (svgW - 32)
-    const y = 44 - ((val - minT) / spanT) * 24
+    const y = 42 - ((val - minT) / spanT) * 22
     return { x, y, slot }
   })
   const polyline = pts.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ')
+  const areaPath = pts.length > 1
+    ? `M ${pts[0]!.x.toFixed(1)},52 L ${pts.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' L ')} L ${pts[pts.length - 1]!.x.toFixed(1)},52 Z`
+    : ''
+
+  const trend = summarizeHourlyTrend(data.hourly, unit, locale)
+  const officialAvailable = data.authoritativeAlertsAvailable === true
+  const officialAlerts = data.authoritativeAlerts ?? []
+  const localAdvisories = data.localAdvisories ?? []
+  const hasSevere = officialAlerts.some(a => a.level === 'warning') || localAdvisories.some(a => a.level === 'warning')
+  const totalAlertCount = officialAlerts.length + localAdvisories.length
 
   return <div className="weather-pro">
-    {/* Left Column: Current Condition & Metrics */}
+    {/* Left Column: Current Condition, Quick Multi-City Strip & Metrics */}
     <div className="weather-left">
       <div className="weather-left-head">
         <button className="city-switch-btn" data-weather-picker-trigger onClick={() => onPickerChange(true)} title={t('weather.card.switchCity')} aria-label={t('weather.card.switchCity')}>
@@ -125,6 +159,15 @@ export function WeatherCard({
         </button>
       </div>
 
+      {prefs.weatherCities.length > 1 && <div className="weather-quick-cities" role="group" aria-label={zh ? '快速切换城市' : 'Quick city switch'}>
+        {prefs.weatherCities.map(city => {
+          const label = cityLabel(city, prefs.weatherLocations, t('weather.city.auto'))
+          const active = city === prefs.weatherCity
+          return <button key={city || '__auto__'} className={`weather-quick-pill ${active ? 'active' : ''}`}
+            aria-pressed={active} onClick={() => onCityChange({ type: 'select', city })}>{label}</button>
+        })}
+      </div>}
+
       <div className="weather-hero-row">
         <span className="weather-big-temp">{formatTemp(data.tempC, unit)}</span>
         <div className="weather-hero-cond">
@@ -133,7 +176,7 @@ export function WeatherCard({
         </div>
       </div>
 
-      <p className="weather-precip-note" role={error ? "status" : undefined}>{error || data.precipHint}</p>
+      <p className="weather-precip-note" role={error ? 'status' : undefined}>{error || data.precipHint}</p>
 
       <div className="weather-metrics-4">
         <div><small>{t('weather.metric.feelsLike')}</small><strong>{formatTemp(data.feelsLikeC, unit)}</strong></div>
@@ -143,19 +186,28 @@ export function WeatherCard({
       </div>
     </div>
 
-    {/* Right Column: Hourly Curve / Daily Forecast / Details */}
+    {/* Right Column: Hourly Trend / Daily / Alerts / Details */}
     <div className="weather-right">
       <div className="weather-right-head">
         <span className="weather-date-label">{t('weather.forecast.label')}</span>
         <div className="seg-tabs">
           <button className={subTab === 'hourly' ? 'active' : ''} onClick={() => setSubTab('hourly')}>{t('weather.forecast.hourly')}</button>
           <button className={subTab === 'daily' ? 'active' : ''} onClick={() => setSubTab('daily')}>{t('weather.forecast.daily')}</button>
+          <button className={subTab === 'alerts' ? 'active' : ''} onClick={() => setSubTab('alerts')}>
+            {zh ? '预警' : 'Alerts'}
+            {totalAlertCount > 0 && <i className={`weather-alert-dot ${hasSevere ? 'warning' : ''}`} aria-hidden="true" />}
+          </button>
           <button className={subTab === 'details' ? 'active' : ''} onClick={() => setSubTab('details')}>{t('weather.forecast.details')}</button>
         </div>
       </div>
 
       {subTab === 'hourly' && <div className="hourly-chart-wrap">
+        {trend && <div className="weather-trend-strip">
+          <strong>{trend.deltaText}</strong>
+          <span>{trend.peakRainText}</span>
+        </div>}
         <svg className="hourly-svg" viewBox={`0 0 ${svgW} ${svgH}`} preserveAspectRatio="none">
+          {areaPath && <path d={areaPath} fill="var(--surface-hover)" opacity="0.55" />}
           {pts.length > 1 && <polyline fill="none" stroke="var(--text)" strokeWidth="1.8" points={polyline} />}
           {pts.map(p => <g key={p.slot.time}>
             <circle cx={p.x} cy={p.y} r="2.6" fill="var(--bg)" stroke="var(--text)" strokeWidth="1.5" />
@@ -182,6 +234,44 @@ export function WeatherCard({
           <span className="daily-cond">{d.condition}</span>
           <strong className="daily-range">{formatTemp(d.lowC, unit)} ~ {formatTemp(d.highC, unit)}</strong>
         </div>)}
+      </div>}
+
+      {subTab === 'alerts' && <div className="weather-alerts-panel" aria-label={zh ? '天气预警与提示' : 'Weather alerts and advisories'}>
+        <div className="alert-group-head">
+          <span>{zh ? '权威气象预警' : 'Authoritative Alerts'}</span>
+          <span>{officialAvailable ? (data.authoritativeAlertsSource || 'Official') : (zh ? '不可用' : 'Unavailable')}</span>
+        </div>
+        {!officialAvailable ? (
+          <div className="alert-unavailable" role="status">
+            {data.authoritativeAlertsNote || (zh ? '当前地区暂未接入权威气象预警源，仅展示下方本地阈值提示。' : 'No authoritative alert feed is available for this region.')}
+          </div>
+        ) : officialAlerts.length === 0 ? (
+          <div className="alert-unavailable">{zh ? '当前无生效的权威气象预警。' : 'No active authoritative alerts.'}</div>
+        ) : officialAlerts.map((alert, idx) => (
+          <div className={`alert-item ${alert.level}`} key={`official-${idx}`}>
+            <div className="alert-item-top">
+              <strong>{alert.title}</strong>
+              <span className="alert-tag official">{alert.source}</span>
+            </div>
+            {alert.description && <p className="alert-desc">{alert.description}</p>}
+          </div>
+        ))}
+
+        <div className="alert-group-head">
+          <span>{zh ? '本地阈值提示（非官方预警）' : 'Local Threshold Advisories'}</span>
+          <span>{localAdvisories.length}</span>
+        </div>
+        {localAdvisories.length === 0 ? (
+          <div className="alert-unavailable">{zh ? '当前各项指标未触发本地异常阈值。' : 'No local threshold advisories.'}</div>
+        ) : localAdvisories.map((item, idx) => (
+          <div className={`alert-item ${item.level}`} key={`local-${idx}`}>
+            <div className="alert-item-top">
+              <strong>{item.title}</strong>
+              <span className="alert-tag local">{zh ? '本地阈值' : 'Local'}</span>
+            </div>
+            <p className="alert-desc">{item.description}</p>
+          </div>
+        ))}
       </div>}
 
       {subTab === 'details' && <div className="details-grid">
