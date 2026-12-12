@@ -4,45 +4,25 @@ import { useI18n } from '../locale'
 import { message, native } from '../native'
 import './shelf-clipboard.css'
 
-export interface ClipImage {
-  width: number
-  height: number
-  thumbnail: string
-}
+import type { ClipEntry as ClipEntryView, ClipboardSnapshot as ClipboardView } from '../native'
+export type { ClipEntryView, ClipboardView }
+import { createTranslator } from '../i18n'
 
-export interface ClipEntryView {
-  id: number
-  text: string
-  copiedAt: number
-  pinned: boolean
-  kind: 'text' | 'image'
-  image: ClipImage | null
-}
-
-export interface ClipboardView {
-  active: boolean
-  entries: ClipEntryView[]
-  error: string | null
-  blocked: number
-  dropped: number
-  imageSkipped: number
-  imageSupport: boolean
-}
-
-// 新增文案还没有 i18n 键，先用中文字面量；建议键名见交接报告。
-const TEXT = {
-  searchPlaceholder: '搜索剪贴板记录',
-  searchClear: '清除搜索',
-  searchEmpty: '没有匹配的记录。',
-  pin: '固定',
-  unpin: '取消固定',
-  pinAria: '固定这条记录',
-  unpinAria: '取消固定这条记录',
-  keptPinned: (count: number) => `已清空，保留 ${count} 条固定项`,
-  blocked: (count: number) => `已拦截 ${count} 条敏感内容，未保存`,
-  dropped: (count: number) => `记录已满且全部固定，未记录 ${count} 条`,
-  imageSkipped: (count: number) => `有 ${count} 张图片超出限制，未记录`,
-  imageUnsupported: '当前构建不支持记录剪贴板图片，仅记录文本',
+function labels(t: ReturnType<typeof createTranslator>) {
+  return {
+    searchPlaceholder: t('clipboard.ui.searchPlaceholder'),
+    searchClear: t('clipboard.ui.searchClear'),
+    searchEmpty: t('clipboard.ui.searchEmpty'),
+    pin: t('clipboard.ui.pin'),
+    unpin: t('clipboard.ui.unpin'),
+    pinAria: t('clipboard.ui.pinAria'),
+    unpinAria: t('clipboard.ui.unpinAria'),
+    keptPinned: (count: number) => t('clipboard.ui.keptPinned', { count }),
+    blocked: (count: number) => t('clipboard.ui.blocked', { count }),
+    dropped: (count: number) => t('clipboard.ui.dropped', { count }),
+    imageSkipped: (count: number) => t('clipboard.ui.imageSkipped', { count }),
+    imageUnsupported: t('clipboard.ui.imageUnsupported'),
+  }
 }
 
 const empty: ClipboardView = {
@@ -55,22 +35,23 @@ const empty: ClipboardView = {
   imageSupport: true,
 }
 
-export function imageLabel(entry: ClipEntryView) {
-  return entry.image ? `图片 ${entry.image.width}×${entry.image.height}` : ''
+export function imageLabel(entry: ClipEntryView, t = createTranslator('zh-CN')) {
+  return entry.image ? `${t('clipboard.ui.image')} ${entry.image.width}×${entry.image.height}` : ''
 }
 
 export function orderPinned(entries: readonly ClipEntryView[]) {
   return [...entries.filter(entry => entry.pinned), ...entries.filter(entry => !entry.pinned)]
 }
 
-export function filterEntries(entries: readonly ClipEntryView[], query: string) {
+export function filterEntries(entries: readonly ClipEntryView[], query: string, t = createTranslator('zh-CN')) {
   const needle = query.trim().toLowerCase()
   if (!needle) return [...entries]
   return entries.filter(entry =>
-    entry.text.toLowerCase().includes(needle) || imageLabel(entry).toLowerCase().includes(needle))
+    entry.text.toLowerCase().includes(needle) || imageLabel(entry, t).toLowerCase().includes(needle))
 }
 
-export function clipboardNotices(view: ClipboardView) {
+export function clipboardNotices(view: ClipboardView, t = createTranslator('zh-CN')) {
+  const TEXT = labels(t)
   const notes: string[] = []
   if (!view.imageSupport) notes.push(TEXT.imageUnsupported)
   if (view.blocked > 0) notes.push(TEXT.blocked(view.blocked))
@@ -79,8 +60,9 @@ export function clipboardNotices(view: ClipboardView) {
   return notes
 }
 
-export function ClipboardCard({ active, notify }: { active: boolean; notify: (text: string) => void }) {
+export function ClipboardCard({ active, notify, onSearch }: { onSearch: (active: boolean) => void; active: boolean; notify: (text: string) => void }) {
   const { t } = useI18n()
+  const TEXT = labels(t)
   const [snapshot, setSnapshot] = useState(empty)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -134,7 +116,7 @@ export function ClipboardCard({ active, notify }: { active: boolean; notify: (te
     }
   }
 
-  const entries = filterEntries(orderPinned(snapshot.entries), query)
+  const entries = filterEntries(orderPinned(snapshot.entries), query, t)
 
   return <>
     <div className="clip-toolbar">
@@ -151,12 +133,12 @@ export function ClipboardCard({ active, notify }: { active: boolean; notify: (te
       </div>
     </div>
     <div className="clip-search">
-      <input className="clip-search-input" type="search" value={query} placeholder={TEXT.searchPlaceholder}
+      <input className="clip-search-input" type="search" onFocus={() => onSearch(true)} value={query} placeholder={TEXT.searchPlaceholder}
         aria-label={TEXT.searchPlaceholder} onChange={event => setQuery(event.target.value)} />
       {query ? <button className="pill-btn small" onClick={() => setQuery('')}>{TEXT.searchClear}</button> : null}
     </div>
     <p className="clip-privacy" role="status">{error || snapshot.error || t('clipboard.privacy')}</p>
-    {clipboardNotices(snapshot).map(note => <p className="clip-notice" role="status" key={note}>{note}</p>)}
+    {clipboardNotices(snapshot, t).map(note => <p className="clip-notice" role="status" key={note}>{note}</p>)}
     {entries.length ? <ul className="clip-list" aria-label={t('clipboard.list.aria')}>
       {entries.map(entry => <li className={entry.pinned ? 'clip-row pinned' : 'clip-row'} key={entry.id}>
         <button className="clip-item" disabled={busy}
@@ -164,7 +146,7 @@ export function ClipboardCard({ active, notify }: { active: boolean; notify: (te
           {entry.image
             ? <span className="clip-image">
               <img className="clip-thumb" src={entry.image.thumbnail} alt="" />
-              <span className="clip-text">{imageLabel(entry)}</span>
+              <span className="clip-text">{imageLabel(entry, t)}</span>
             </span>
             : <span className="clip-text">{entry.text}</span>}
           <time className="clip-time" dateTime={new Date(entry.copiedAt).toISOString()}>

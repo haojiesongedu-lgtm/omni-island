@@ -19,13 +19,21 @@ export interface MediaSession {
   next: boolean
 }
 
+export interface ClipImage { width: number; height: number; thumbnail: string }
 export interface ClipEntry {
+  pinned: boolean
+  kind: 'text' | 'image'
+  image: ClipImage | null
   id: number
   text: string
   copiedAt: number
 }
 
 export interface ClipboardSnapshot {
+  blocked: number
+  dropped: number
+  imageSkipped: number
+  imageSupport: boolean
   active: boolean
   entries: ClipEntry[]
   error: string | null

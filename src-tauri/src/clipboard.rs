@@ -1,5 +1,3 @@
-#![allow(unexpected_cfgs)]
-
 use arboard::{Clipboard, Error};
 use serde::Serialize;
 use std::{
@@ -212,9 +210,7 @@ impl History {
                 return;
             }
         };
-        while self.image_bytes() + bytes.len() > MAX_IMAGE_TOTAL_BYTES
-            || self.image_count() >= MAX_IMAGES
-        {
+        while !fits_history(self.image_count(), self.image_bytes(), bytes.len()) {
             match self
                 .entries
                 .iter()
@@ -368,11 +364,7 @@ fn capture(
 }
 
 #[cfg(feature = "clipboard-images")]
-fn capture_image(
-    history: &mut History,
-    handle: &mut Option<Clipboard>,
-    skip_current: &mut bool,
-) {
+fn capture_image(history: &mut History, handle: &mut Option<Clipboard>, skip_current: &mut bool) {
     let image = match clipboard(handle).and_then(|clip| clip.get_image()) {
         Ok(image) => image,
         Err(Error::ContentNotAvailable) => {
@@ -400,16 +392,30 @@ fn capture_image(
     if history.previous_image.replace(digest) == Some(digest) {
         return;
     }
-    if width == 0 || height == 0 || bytes.len() != width * height * 4 {
-        history.image_skipped += 1;
-        return;
-    }
-    if bytes.len() > MAX_IMAGE_BYTES {
+    if !valid_image(width, height, bytes.len()) {
         history.image_skipped += 1;
         return;
     }
     history.error = None;
     history.observe_image(width, height, bytes, digest);
+}
+
+#[cfg(feature = "clipboard-images")]
+fn valid_image(width: usize, height: usize, size: usize) -> bool {
+    size > 0
+        && size <= MAX_IMAGE_BYTES
+        && width
+            .checked_mul(height)
+            .and_then(|pixels| pixels.checked_mul(4))
+            == Some(size)
+}
+
+#[cfg(feature = "clipboard-images")]
+fn fits_history(count: usize, used: usize, incoming: usize) -> bool {
+    count < MAX_IMAGES
+        && used
+            .checked_add(incoming)
+            .is_some_and(|n| n <= MAX_IMAGE_TOTAL_BYTES)
 }
 
 #[cfg(feature = "clipboard-images")]
@@ -466,7 +472,12 @@ fn run(receiver: Receiver<Job>) {
     let mut next_image = Instant::now();
     loop {
         if history.active && Instant::now() >= next_capture {
-            capture(&mut history, &mut handle, &mut skip_current, &mut next_image);
+            capture(
+                &mut history,
+                &mut handle,
+                &mut skip_current,
+                &mut next_image,
+            );
             next_capture = Instant::now() + POLL;
         }
         let received = if history.active {
@@ -485,7 +496,12 @@ fn run(receiver: Receiver<Job>) {
                     skip_current = true;
                     next_capture = Instant::now() + POLL;
                     // Take a fresh baseline before acknowledging that recording resumed.
-                    capture(&mut history, &mut handle, &mut skip_current, &mut next_image);
+                    capture(
+                        &mut history,
+                        &mut handle,
+                        &mut skip_current,
+                        &mut next_image,
+                    );
                 }
                 history.active = active;
                 if !active {
@@ -497,22 +513,25 @@ fn run(receiver: Receiver<Job>) {
                 history.clear();
                 skip_current = true;
                 if history.active {
-                    capture(&mut history, &mut handle, &mut skip_current, &mut next_image);
+                    capture(
+                        &mut history,
+                        &mut handle,
+                        &mut skip_current,
+                        &mut next_image,
+                    );
                 }
                 Ok(())
             }
-            Request::Restore(id) => {
-                match history.entries.iter().find(|entry| entry.id == id) {
-                    None => Err("该条记录已不存在".to_string()),
-                    Some(entry) => match &entry.image {
-                        None => write(&mut handle, entry.text.clone()),
-                        #[cfg(feature = "clipboard-images")]
-                        Some(image) => write_image(&mut handle, image),
-                        #[cfg(not(feature = "clipboard-images"))]
-                        Some(_) => Err("当前构建不支持图片".into()),
-                    },
-                }
-            }
+            Request::Restore(id) => match history.entries.iter().find(|entry| entry.id == id) {
+                None => Err("该条记录已不存在".to_string()),
+                Some(entry) => match &entry.image {
+                    None => write(&mut handle, entry.text.clone()),
+                    #[cfg(feature = "clipboard-images")]
+                    Some(image) => write_image(&mut handle, image),
+                    #[cfg(not(feature = "clipboard-images"))]
+                    Some(_) => Err("当前构建不支持图片".into()),
+                },
+            },
             Request::Pin { id, pinned } => {
                 match history.entries.iter_mut().find(|entry| entry.id == id) {
                     Some(entry) => {
@@ -537,15 +556,18 @@ fn write(handle: &mut Option<Clipboard>, text: String) -> Result<(), String> {
 }
 
 #[cfg(feature = "clipboard-images")]
+fn restore_pixels(image: &StoredImage) -> arboard::ImageData<'_> {
+    arboard::ImageData {
+        width: image.width,
+        height: image.height,
+        bytes: std::borrow::Cow::Borrowed(&image.bytes),
+    }
+}
+
+#[cfg(feature = "clipboard-images")]
 fn write_image(handle: &mut Option<Clipboard>, image: &StoredImage) -> Result<(), String> {
     clipboard(handle)
-        .and_then(|clip| {
-            clip.set_image(arboard::ImageData {
-                width: image.width,
-                height: image.height,
-                bytes: std::borrow::Cow::Borrowed(&image.bytes),
-            })
-        })
+        .and_then(|clip| clip.set_image(restore_pixels(image)))
         .map_err(|_| "无法写入剪贴板图片".into())
 }
 
@@ -592,7 +614,10 @@ pub async fn clipboard_pin(
 }
 
 fn valid_path(path: &str) -> bool {
-    !path.is_empty() && path.len() <= MAX_BYTES && std::path::Path::new(path).is_absolute()
+    !path.is_empty()
+        && !path.contains('\0')
+        && path.len() <= MAX_BYTES
+        && std::path::Path::new(path).is_absolute()
 }
 
 fn join_paths(paths: &[String]) -> Result<String, String> {
@@ -866,7 +891,8 @@ fn has_secret_assignment(text: &str) -> bool {
                 }
                 if cursor < bytes.len() && (bytes[cursor] == b':' || bytes[cursor] == b'=') {
                     cursor += 1;
-                    while cursor < bytes.len() && (bytes[cursor] == b' ' || bytes[cursor] == b'\t') {
+                    while cursor < bytes.len() && (bytes[cursor] == b' ' || bytes[cursor] == b'\t')
+                    {
                         cursor += 1;
                     }
                     if cursor < bytes.len() && (bytes[cursor] == b'"' || bytes[cursor] == b'\'') {
@@ -1068,7 +1094,9 @@ mod tests {
         assert!(looks_sensitive(
             "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE KEY-----"
         ));
-        assert!(looks_sensitive("export GITHUB_TOKEN=ghp_0123456789abcdefghijklmnopqrstuvwxyz"));
+        assert!(looks_sensitive(
+            "export GITHUB_TOKEN=ghp_0123456789abcdefghijklmnopqrstuvwxyz"
+        ));
         assert!(looks_sensitive("sk-ant-api03-0123456789abcdefghijklmnop"));
         assert!(looks_sensitive("xoxb-0123456789-abcdefghijkl"));
         assert!(looks_sensitive(
@@ -1118,10 +1146,24 @@ mod tests {
 
     #[cfg(feature = "clipboard-images")]
     #[test]
+    fn image_boundaries() {
+        let mib = 1024 * 1024;
+        assert!(valid_image(4096, 2048, 32 * mib));
+        assert!(!valid_image(4096, 2049, 4096 * 2049 * 4));
+        assert!(!valid_image(usize::MAX, 2, 8));
+        assert!(fits_history(5, 64 * mib, 32 * mib));
+        assert!(!fits_history(5, 64 * mib + 4, 32 * mib));
+        assert!(!fits_history(6, 24, 4));
+    }
+
+    #[cfg(feature = "clipboard-images")]
+    #[test]
     fn images_keep_original_pixels_and_a_bounded_thumbnail() {
         let width = 400;
         let height = 200;
-        let bytes: Vec<u8> = (0..width * height * 4).map(|index| (index % 251) as u8).collect();
+        let bytes: Vec<u8> = (0..width * height * 4)
+            .map(|index| (index % 251) as u8)
+            .collect();
         let digest = image_digest(width, height, &bytes);
         let mut history = History::default();
         history.observe_image(width, height, bytes.clone(), digest);
@@ -1129,7 +1171,9 @@ mod tests {
         let stored = history.entries[0].image.as_ref().expect("image stored");
         assert_eq!(stored.width, width);
         assert_eq!(stored.height, height);
-        assert_eq!(stored.bytes.len(), bytes.len());
+        let restored = restore_pixels(stored);
+        assert_eq!((restored.width, restored.height), (width, height));
+        assert_eq!(restored.bytes.as_ref(), bytes.as_slice());
         assert!(stored.thumbnail.starts_with("data:image/png;base64,"));
         let view = history.snapshot();
         let entry = &view.entries[0];

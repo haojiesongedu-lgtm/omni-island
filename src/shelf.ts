@@ -10,3 +10,15 @@ export function fileName(path: string) {
   const windows = /^(?:[a-z]:[\\/]|\\\\)/i.test(path)
   return path.split(windows ? /[\\/]/ : '/').filter(Boolean).at(-1) ?? path
 }
+
+export const PIN_KEY = 'omni-island.shelf.pinned'
+export function readPins() {
+  try {
+    const raw: unknown = JSON.parse(localStorage.getItem(PIN_KEY) ?? '[]')
+    return Array.isArray(raw) ? addPaths([], raw.filter((p): p is string => typeof p === 'string')) : []
+  } catch { return [] }
+}
+
+export function stagePaths(paths: string[], incoming: string[], pins: string[]) {
+  return addPaths(addPaths(paths, incoming), pins)
+}

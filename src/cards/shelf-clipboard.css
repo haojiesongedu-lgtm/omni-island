@@ -28,3 +28,15 @@
 .clip-pin[aria-pressed="true"] { color: var(--green); border-color: rgba(74, 222, 128, .35); }
 .clip-image { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .clip-thumb { width: 34px; height: 34px; border-radius: 6px; object-fit: cover; background: var(--surface-hover); flex: 0 0 auto; }
+
+#panel-clipboard { overflow-y: auto; gap: 5px; }
+#panel-clipboard .clip-list { flex: 1 0 62px; }
+#panel-clipboard .clip-search { margin: 0; }
+#panel-shelf .file-chip { min-height: 108px; }
+#panel-shelf .shelf-files { align-items: stretch; overflow-y: auto; }
+#panel-shelf .file-copy { padding-bottom: 23px; }
+#panel-shelf .shelf-mini { min-width: 0; }
+[data-theme="light"] .shelf-mini[aria-pressed="true"],
+[data-theme="light"] .clip-pin[aria-pressed="true"] { color: #166534; border-color: #86b89a; }
+#panel-shelf .file-copy svg { align-self: center; }
+#panel-clipboard .clip-list { align-content: start; }

@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import type { createTranslator } from '../i18n'
+import { useEffect, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-dialog'
 import { Icon } from '../icons'
@@ -9,27 +10,28 @@ import './shelf-clipboard.css'
 
 export const OPEN_LIMIT = 10
 
-// 新增文案还没有 i18n 键，先用中文字面量；建议键名见交接报告。
-const TEXT = {
-  selected: (count: number) => `已选 ${count} 项`,
-  selectAll: '全选',
-  deselectAll: '取消全选',
-  copySelected: '复制所选路径',
-  removeSelected: '移除所选',
-  openSelected: '快速打开所选',
-  pin: '固定',
-  pinned: '已固定',
-  open: '打开',
-  selectAria: (name: string) => `选择 ${name}`,
-  pinAria: (name: string) => `固定 ${name}`,
-  unpinAria: (name: string) => `取消固定 ${name}`,
-  openAria: (name: string) => `用默认程序打开 ${name}`,
-  copiedPaths: (count: number) => `已复制 ${count} 条路径`,
-  removed: (count: number) => `已移除 ${count} 项`,
-  opened: (count: number) => `已打开 ${count} 个文件`,
-  openSkipped: (count: number) => `另有 ${count} 个未打开（一次最多 ${OPEN_LIMIT} 个）`,
-  openFailed: (name: string, reason: string) => `${name}：${reason}`,
-  openFailedMore: (count: number) => `另有 ${count} 个打开失败`,
+function labels(t: ReturnType<typeof createTranslator>) {
+  return {
+    selected: (count: number) => t('shelf.ui.selected', { count }),
+    selectAll: t('shelf.ui.selectAll'),
+    deselectAll: t('shelf.ui.deselectAll'),
+    copySelected: t('shelf.ui.copySelected'),
+    removeSelected: t('shelf.ui.removeSelected'),
+    openSelected: t('shelf.ui.openSelected'),
+    pin: t('shelf.ui.pin'),
+    pinned: t('shelf.ui.pinned'),
+    open: t('shelf.ui.open'),
+    selectAria: (name: string) => t('shelf.ui.selectAria', { name }),
+    pinAria: (name: string) => t('shelf.ui.pinAria', { name }),
+    unpinAria: (name: string) => t('shelf.ui.unpinAria', { name }),
+    openAria: (name: string) => t('shelf.ui.openAria', { name }),
+    copiedPaths: (count: number) => t('shelf.ui.copiedPaths', { count }),
+    removed: (count: number) => t('shelf.ui.removed', { count }),
+    opened: (count: number) => t('shelf.ui.opened', { count }),
+    openSkipped: (count: number) => t('shelf.ui.openSkipped', { count }),
+    openFailed: (name: string, reason: string) => t('shelf.ui.openFailed', { name, reason }),
+    openFailedMore: (count: number) => t('shelf.ui.openFailedMore', { count }),
+  }
 }
 
 interface OpenReport {
@@ -41,7 +43,9 @@ interface Props {
   paths: readonly string[]
   dragging: boolean
   add: (paths: string[]) => void
-  remove: (path: string) => void
+  pinned: string[]
+  setPinned: (pins: string[]) => void
+  remove: (paths: string[]) => void
   notify: (text: string) => void
   onPicking: (active: boolean) => void
 }
@@ -70,12 +74,17 @@ export function openTargets(paths: readonly string[]) {
   return { opened: paths.slice(0, OPEN_LIMIT), skipped: Math.max(0, paths.length - OPEN_LIMIT) }
 }
 
-export function ShelfCard({ paths, dragging, add, remove, notify, onPicking }: Props) {
-  const { t } = useI18n()
+export function ShelfCard({ pinned, setPinned, paths, dragging, add, remove, notify, onPicking }: Props) {
+  const { t, locale } = useI18n()
+  const TEXT = labels(t)
   const [selecting, setSelecting] = useState(false)
   const [selected, setSelected] = useState<string[]>([])
-  const [pinned, setPinned] = useState<string[]>([])
+
   const [anchor, setAnchor] = useState<string | null>(null)
+  useEffect(() => {
+    setSelected(current => pruneSelection(current, paths))
+    setAnchor(current => current && paths.includes(current) ? current : null)
+  }, [paths])
   const livePinned = pruneSelection(pinned, paths)
   const pinnedSet = new Set(livePinned)
   const displayed = orderPinned(paths, pinnedSet)
@@ -119,7 +128,7 @@ export function ShelfCard({ paths, dragging, add, remove, notify, onPicking }: P
   }
 
   function removeSelected() {
-    for (const path of selectedPaths) remove(path)
+    remove(selectedPaths)
     setSelected([])
     setAnchor(null)
     notify(TEXT.removed(selectedPaths.length))
@@ -140,7 +149,7 @@ export function ShelfCard({ paths, dragging, add, remove, notify, onPicking }: P
         notes.push(TEXT.openFailed(fileName(failure.path), failure.reason))
       }
       if (report.failed.length > 3) notes.push(TEXT.openFailedMore(report.failed.length - 3))
-      notify(notes.join('；'))
+      notify(notes.join(locale === 'zh-CN' ? '；' : ' · '))
     } catch (error) {
       notify(message(error))
     }
@@ -154,9 +163,7 @@ export function ShelfCard({ paths, dragging, add, remove, notify, onPicking }: P
   }
 
   function togglePin(path: string) {
-    setPinned(current => current.includes(path)
-      ? current.filter(item => item !== path)
-      : [...current, path])
+    setPinned(toggleSelection(livePinned, path))
   }
 
   return <div className="shelf-wrap">
@@ -196,7 +203,7 @@ export function ShelfCard({ paths, dragging, add, remove, notify, onPicking }: P
             <button className="file-copy" title={path} aria-label={t('shelf.copy.aria', { name })} onClick={() => void copy(path)}>
               <Icon name="file" size={21} /><strong>{name}</strong><span>{t('shelf.copy')}</span>
             </button>
-            <button className="icon-btn remove" aria-label={t('shelf.remove.aria', { name })} onClick={() => remove(path)}><Icon name="close" size={13} /></button>
+            <button className="icon-btn remove" aria-label={t('shelf.remove.aria', { name })} onClick={() => remove([path])}><Icon name="close" size={13} /></button>
             <div className="shelf-chip-actions">
               <button className="shelf-mini" aria-pressed={isPinned}
                 aria-label={isPinned ? TEXT.unpinAria(name) : TEXT.pinAria(name)}

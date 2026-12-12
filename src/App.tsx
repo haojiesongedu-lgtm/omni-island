@@ -38,7 +38,7 @@ import { activityFor, hudDuration, islandState, lowQuota, screenFor, tabTarget }
 import type { Detail } from './islandState'
 import { LoadIcon, MonitorCard, useMonitor } from './cards/MonitorCard'
 import { NoticesCard, useNotices } from './cards/NotificationsCard'
-import { addPaths } from './shelf'
+import { PIN_KEY, readPins, stagePaths } from './shelf'
 import { changeWeatherCity } from './weatherCities'
 import type { CityAction } from './weatherCities'
 
@@ -54,12 +54,15 @@ interface CardsContext {
   calendar: ReturnType<typeof useCalendar>
   agents: ReturnType<typeof useAgentsUsage>
   prefs: Preferences
+  pins: string[]
+  setPins: (pins: string[]) => void
+  onSearch: (active: boolean) => void
   paths: string[]
   dragging: boolean
   onPicking: (active: boolean) => void
   onModalBusy: (active: boolean) => void
   add: (paths: string[]) => void
-  remove: (path: string) => void
+  remove: (paths: string[]) => void
   notify: (text: string) => void
   openCard: (id: IslandCardId) => void
   weatherPicker: boolean
@@ -89,7 +92,7 @@ const allCards = defineCards<CardsContext, IslandCardId>(
     id: 'shelf',
     title: '文件中转架',
     icon: 'shelf',
-    render: context => <ShelfCard paths={context.paths} dragging={context.dragging} add={context.add}
+    render: context => <ShelfCard pinned={context.pins} setPinned={context.setPins} paths={context.paths} dragging={context.dragging} add={context.add}
       remove={context.remove} notify={context.notify} onPicking={context.onPicking} />,
   },
   {
@@ -112,7 +115,7 @@ const allCards = defineCards<CardsContext, IslandCardId>(
     id: 'clipboard',
     title: '剪贴板',
     icon: 'clipboard',
-    render: (context, active) => <ClipboardCard active={active} notify={context.notify} />,
+    render: (context, active) => <ClipboardCard onSearch={context.onSearch} active={active} notify={context.notify} />,
   },
   {
     id: 'agents',
@@ -160,7 +163,8 @@ export function App() {
   const [detail, setDetail] = useState<Detail | null>(null)
   const [visible, setVisible] = useState(true)
   const [pageVisible, setPageVisible] = useState(!document.hidden)
-  const locked = !!detail || calendarEditing || weatherPicker
+  const [searching, setSearching] = useState(false)
+  const locked = searching || !!detail || calendarEditing || weatherPicker
   const modalBusy = locked || calendarRequesting
   const returnFocus = useRef<HTMLElement | null>(null)
   useEffect(() => {
@@ -172,7 +176,14 @@ export function App() {
   const [layout, setLayout] = useState<StableState | 'hud'>('compact')
   const [selected, setSelected] = useState<IslandCardId>('media')
   const [hud, setHud] = useState<{ text: string; serial: number; signal?: SystemHud; warning?: boolean }>({ text: '', serial: 0 })
-  const [paths, setPaths] = useState<string[]>([])
+  const [pins, setPins] = useState<string[]>(readPins)
+  const [paths, setPaths] = useState<string[]>(pins)
+  const pinRef = useRef(pins)
+  pinRef.current = pins
+  useEffect(() => {
+    try { localStorage.setItem(PIN_KEY, JSON.stringify(pins)) } catch { setInputWarning(true) }
+  }, [pins])
+  useEffect(() => { if (selected !== 'clipboard') setSearching(false) }, [selected])
   const [dragging, setDragging] = useState(false)
   const [inputWarning, setInputWarning] = useState(false)
   const [availableUpdateVersion, setAvailableUpdateVersion] = useState<string | null>(null)
@@ -354,7 +365,7 @@ export function App() {
   }, [prefs, passthrough, expanded, layout, busy, ready, locked])
 
   const add = useCallback((incoming: string[]) => {
-    setPaths(current => addPaths(current, incoming))
+    setPaths(current => stagePaths(current, incoming, pinRef.current))
     notify(t(incoming.length === 1 ? 'app.notify.staged' : 'app.notify.updated'))
   }, [notify, t])
 
@@ -573,7 +584,8 @@ export function App() {
   }
 
   function back() {
-    if (calendarEditing) island.current?.querySelector<HTMLButtonElement>('[data-close-editor]')?.click()
+    if (searching) setSearching(false)
+    else if (calendarEditing) island.current?.querySelector<HTMLButtonElement>('[data-close-editor]')?.click()
     else if (weatherPicker) onWeatherPickerChange(false)
     else setDetail(null)
     const agentId = detail?.kind === 'agent' ? detail.id : null
@@ -686,7 +698,20 @@ export function App() {
     paths,
     dragging,
     add,
-    remove: path => setPaths(current => current.filter(item => item !== path)),
+    pins, setPins,
+    onSearch: active => {
+      setSearching(active)
+      if (active) {
+        dwell.cancel()
+        setManual(true)
+        if (native) void invoke('window_engage').catch(() => setInputWarning(true))
+      }
+    },
+    remove: removed => {
+      const keep = (path: string) => !removed.includes(path)
+      setPaths(current => current.filter(keep))
+      setPins(current => current.filter(keep))
+    },
     notify,
     onPicking: active => {
       if (active) setManual(true)
@@ -791,7 +816,7 @@ export function App() {
               </button>
             })}
           </div>
-          {hud.text && (!locked || (!hud.signal && !hud.warning)) && <span className="inline-hud" role="status">
+          {hud.text && (!locked || (!hud.signal && !hud.warning)) && <span className="inline-hud" title={hud.text} role="status">
             <Icon name={hud.signal?.icon ?? 'check'} size={13} />{hud.text} {hud.signal && hud.signal.percent + '%'}
           </span>}
           <div className="window-controls" hidden={locked}>
