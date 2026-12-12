@@ -19,16 +19,16 @@ jobs:
       matrix:
         include:
           - runner: macos-latest
-            args: --target aarch64-apple-darwin
+            args: --target aarch64-apple-darwin --bundles dmg,app
             target: aarch64-apple-darwin
           - runner: macos-latest
-            args: --target x86_64-apple-darwin
+            args: --target x86_64-apple-darwin --bundles dmg,app
             target: x86_64-apple-darwin
           - runner: windows-latest
-            args: --target x86_64-pc-windows-msvc
+            args: --target x86_64-pc-windows-msvc --bundles nsis
             target: x86_64-pc-windows-msvc
           - runner: ubuntu-22.04
-            args: --target x86_64-unknown-linux-gnu
+            args: --target x86_64-unknown-linux-gnu --bundles appimage
             target: x86_64-unknown-linux-gnu
     runs-on: ${{ matrix.runner }}
     steps:
@@ -60,7 +60,7 @@ jobs:
           releaseBody: |
             ## OmniIsland 跨平台灵动岛
 
-            - **macOS**：Apple Silicon 下载 `aarch64` `.dmg`，Intel 下载 `x86_64` `.dmg`。`⌘Q` 仅退出程序坞并常驻顶部菜单栏；右键菜单栏图标可打开「设置…」或「彻底退出」。
-            - **Windows**：下载 `.exe` (NSIS) 或 `.msi` 安装包，支持开机自启动与任务栏托盘菜单。
-            - **Linux**：下载 `.AppImage` 或 `.deb` 安装包，支持 X11 与 Wayland (`wlr-layer-shell`)。
-            - **软件内更新**：在「设置 → 关于与软件内更新」中点击「检查更新」，即可在软件内下载并重启升级。
+            - **macOS**：Apple Silicon 下载 `aarch64` `.dmg`，Intel 下载 `x86_64` `.dmg`。`⌘Q` 仅关闭设置并退出程序坞，真实退出请右键顶部状态栏图标。
+            - **Windows**：下载 `.exe` (NSIS) 安装包，支持开机自启动与任务栏托盘菜单。
+            - **Linux**：下载 `.AppImage`，支持 X11 与 Wayland (`wlr-layer-shell`)。
+            - **软件内更新**：`.app.tar.gz`、`.sig` 与 `latest.json` 为软件内自动更新必需签名文件，普通安装无需手动下载。

@@ -6,6 +6,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties, KeyboardEvent, WheelEvent } from 'react'
 import { Ear, Icon } from './icons'
 import type { IconName } from './icons'
+import { createTranslator, resolveLocale } from './i18n'
+import type { TranslationKey } from './i18n'
+import { I18nProvider } from './locale'
 import {
   createDwell,
   createWheelPager,
@@ -109,14 +112,6 @@ const allCards = defineCards<CardsContext, IslandCardId>(
 )
 
 const cardMap = Object.fromEntries(allCards.map(c => [c.id, c])) as Record<IslandCardId, (typeof allCards)[number]>
-
-const platformLabels: Record<Mode, string> = {
-  mac_top: 'macOS 贴顶',
-  win32: 'Windows 悬浮',
-  x11: 'X11 悬浮',
-  layer_shell: 'Wayland layer-shell 悬浮',
-  floating_window: '普通窗口模式，当前环境无法提供原生悬浮',
-}
 
 type StableState = Exclude<IslandState, 'hud'>
 type Presentation = 'normal' | 'maximized' | 'fullscreen'
@@ -579,10 +574,28 @@ export function App() {
     },
   }
 
+  const resolvedLocale = resolveLocale(prefs.locale, typeof navigator !== 'undefined' ? navigator.language : 'zh-CN')
+  const t = createTranslator(resolvedLocale)
+  const cardTitleKeys: Record<IslandCardId, TranslationKey> = {
+    media: 'app.card.media',
+    shelf: 'app.card.shelf',
+    weather: 'app.card.weather',
+    calendar: 'app.card.calendar',
+    clipboard: 'app.card.clipboard',
+    agents: 'app.card.agents',
+  }
+  const platformLabelKeys: Record<Mode, TranslationKey> = {
+    mac_top: 'app.platform.macTop',
+    win32: 'app.platform.win32',
+    x11: 'app.platform.x11',
+    layer_shell: 'app.platform.layerShell',
+    floating_window: 'app.platform.floatingWindow',
+  }
+
   const codexAgent = agents.data?.agents.find(a => a.id === 'codex')
   const activeAgentCount = agents.data?.agents.filter(a => a.status === 'active').length ?? 0
 
-  return <main className="anchor" data-mode={mode} data-native={native}
+  return <I18nProvider mode={prefs.locale}><main className="anchor" data-mode={mode} data-native={native}
     data-theme={resolvedTheme}
     data-notch={notchWidth > 0} data-wide-notch={notchWidth > 160}
     style={{ '--accent': media.accent } as CSSProperties} onKeyDown={onKeyDown}>
@@ -591,8 +604,8 @@ export function App() {
       onPointerEnter={() => handlePointer('enter')} onPointerLeave={() => handlePointer('leave')}>
       <div className="compact-view">
         <button ref={compact} className="compact-expand" tabIndex={layout === 'compact' ? 0 : -1}
-          aria-hidden={layout !== 'compact'} disabled={passthrough && layout === 'compact'} aria-label="展开 OmniIsland"
-          title={platformLabels[mode]} onClick={() => {
+          aria-hidden={layout !== 'compact'} disabled={passthrough && layout === 'compact'} aria-label={t('app.expand')}
+          title={t(platformLabelKeys[mode])} onClick={() => {
             if (!passthrough) expand(selected, prefs.trigger === 'click')
           }}>
           {indicator ? <span className="indicator-dots" /> : prefs.compactDisplay === 'weather' && weather.data ? <>
@@ -601,7 +614,7 @@ export function App() {
           </> : prefs.compactDisplay === 'agents' ? <>
             <span className="mini-cover"><Icon name="agents" size={14} /></span>
             <span className="compact-metric">
-              {codexAgent?.primaryQuota ? `${Math.round(codexAgent.primaryQuota.usedPercent)}%` : `${activeAgentCount} 活跃`}
+              {codexAgent?.primaryQuota ? `${Math.round(codexAgent.primaryQuota.remainingPercent)}%` : t('app.compact.agentsActive', { count: activeAgentCount })}
             </span>
           </> : <>
             {media.artwork ? <img className="mini-cover" src={media.artwork} alt="" /> :
@@ -611,7 +624,7 @@ export function App() {
         </button>
         {hasUpdateBadge && !indicator && <button className="compact-gear-btn"
           tabIndex={layout === 'compact' ? 0 : -1}
-          aria-label="发现新版本，点击查看更新" title="有新版本可用，点击前往更新"
+          aria-label={t('update.badge.found')} title={t('update.badge.available')}
           onClick={e => { e.stopPropagation(); openSettingsTab('updates') }}>
           <Icon name="settings" size={14} />
           <span className="update-dot" />
@@ -619,7 +632,9 @@ export function App() {
       </div>
 
       <button className={`hud-view ${hud.signal ? 'system-hud' : ''}`} tabIndex={layout === 'hud' ? 0 : -1}
-        aria-hidden={layout !== 'hud'} aria-label={`${hud.text}${hud.signal ? ` ${hud.signal.percent}%` : ''}，关闭提示`} title={hud.text}
+        aria-hidden={layout !== 'hud'}
+        aria-label={hud.signal ? t('app.hud.dismissPercent', { text: hud.text, percent: hud.signal.percent }) : t('app.hud.dismiss', { text: hud.text })}
+        title={hud.text}
         onClick={() => change(returnTo.current)}>
         <span className="hud-icon"><Icon name={hud.signal?.icon ?? 'check'} size={16} /></span>
         <span className="hud-label" role="status">{hud.text}</span>
@@ -629,19 +644,22 @@ export function App() {
 
       <div className="expanded-view" inert={!expanded}>
         <div className="exp-top-nav">
-          <div className="card-tabs" role="tablist" aria-label="OmniIsland 卡片">
-            {cards.map((card, index) => <button className="top-icon-btn" key={card.id}
-              role="tab" id={`tab-${card.id}`} aria-controls={`panel-${card.id}`} aria-selected={selected === card.id}
-              title={card.title} aria-label={card.title}
-              tabIndex={selected === card.id ? 0 : -1} onKeyDown={event => onTabKey(event, index)}
-              onClick={() => selectCard(card.id)}>
-              <Icon name={card.icon} />
-            </button>)}
+          <div className="card-tabs" role="tablist" aria-label={t('app.tabs.label')}>
+            {cards.map((card, index) => {
+              const cardTitle = t(cardTitleKeys[card.id])
+              return <button className="top-icon-btn" key={card.id}
+                role="tab" id={`tab-${card.id}`} aria-controls={`panel-${card.id}`} aria-selected={selected === card.id}
+                title={cardTitle} aria-label={cardTitle}
+                tabIndex={selected === card.id ? 0 : -1} onKeyDown={event => onTabKey(event, index)}
+                onClick={() => selectCard(card.id)}>
+                <Icon name={card.icon} />
+              </button>
+            })}
           </div>
           <div className="window-controls">
             <button className="top-icon-btn gear-btn"
-              title={hasUpdateBadge ? '发现新版本，点击查看更新' : '偏好设置与页面编辑'}
-              aria-label={hasUpdateBadge ? '发现新版本，点击查看更新' : '偏好设置与页面编辑'}
+              title={hasUpdateBadge ? t('update.badge.found') : t('app.settings.title')}
+              aria-label={hasUpdateBadge ? t('update.badge.found') : t('app.settings.title')}
               onClick={() => openSettingsTab(hasUpdateBadge ? 'updates' : 'pages')}>
               <Icon name="settings" />
               {hasUpdateBadge && <span className="update-dot" />}
@@ -656,9 +674,9 @@ export function App() {
           </section>)}
         </div>
         {(mode === 'floating_window' || inputWarning) && native &&
-          <div className="platform-note">{inputWarning ? '部分原生窗口能力不可用' : platformLabels[mode]}</div>}
+          <div className="platform-note">{inputWarning ? t('app.platform.degraded') : t(platformLabelKeys[mode])}</div>}
       </div>
     </div>
     <Ear side="right" />
-  </main>
+  </main></I18nProvider>
 }

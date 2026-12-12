@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { artworkAccent, DEFAULT_ACCENT } from '../artwork'
 import { Icon } from '../icons'
+import { useI18n } from '../locale'
 import { message, native } from '../native'
 import type { MediaAction, MediaSession } from '../native'
 
@@ -112,6 +113,7 @@ function time(seconds: number | null) {
 }
 
 export function MediaCard({ media, companion }: { media: ReturnType<typeof useMedia>; companion?: ReactNode }) {
+  const { t } = useI18n()
   const { session, error, connected, loading, controlling, connect, disconnect, control, artwork } = media
   const fraction = session?.duration && session.seconds !== null
     ? Math.max(0, Math.min(100, 100 * session.seconds / session.duration))
@@ -120,29 +122,29 @@ export function MediaCard({ media, companion }: { media: ReturnType<typeof useMe
   return <div className="home-split">
     <div className="media-hero">
       <div className="artwork-wrap">
-        {artwork ? <img src={artwork} className="artwork" alt="当前曲目封面" /> :
-          <div className="artwork cover-empty" aria-label="暂无封面"><Icon name="music" size={34} /></div>}
+        {artwork ? <img src={artwork} className="artwork" alt={t('media.artwork.alt')} /> :
+          <div className="artwork cover-empty" aria-label={t('media.artwork.empty')}><Icon name="music" size={34} /></div>}
         {session && <button className="source-badge" onClick={disconnect}
-          title={`${session.source} · 断开媒体`} aria-label={`断开媒体源 ${session.source}`}>
+          title={t('media.disconnect.title', { source: session.source })} aria-label={t('media.disconnect.aria', { source: session.source })}>
           <Icon name="music" size={14} />
         </button>}
       </div>
       <div className="media-col">
         {!session ? <>
-          <div className="track-title">{loading ? '正在查找播放器' : '暂无媒体会话'}</div>
-          <p className="media-hint">{error || (connected ? '在支持的播放器中播放曲目。' : '连接本机播放器以控制播放。')}</p>
-          <button className="pill-btn media-connect" onClick={connected ? disconnect : connect}>{connected ? '断开媒体' : '连接媒体'}</button>
+          <div className="track-title">{loading ? t('media.empty.searching') : t('media.empty.noSession')}</div>
+          <p className="media-hint">{error || (connected ? t('media.empty.hintConnected') : t('media.empty.hintDisconnected'))}</p>
+          <button className="pill-btn media-connect" onClick={connected ? disconnect : connect}>{connected ? t('media.disconnect') : t('media.connect')}</button>
         </> : <>
           <div className="track-header"><div className="track-title" title={session.title}>{session.title}</div><Equalizer playing={session.playing} /></div>
-          <div className="track-artist" title={`${session.artist} · ${session.source}`}>{session.artist || '未知艺人'} <span className="media-source-text">· {session.source}</span></div>
-          <div className="scrubber" aria-label="播放进度">
+          <div className="track-artist" title={`${session.artist} · ${session.source}`}>{session.artist || t('media.artist.unknown')} <span className="media-source-text">· {session.source}</span></div>
+          <div className="scrubber" aria-label={t('media.scrubber')}>
             <span className="prog-track"><span style={{ width: `${fraction}%` }} /></span>
             <span className="scrubber-times"><span>{time(session.seconds)}</span><span>{time(session.duration)}</span></span>
           </div>
           <div className="media-controls">
-            <button className="ctrl-btn" aria-label="上一曲" disabled={controlling || !session.previous} onClick={() => void control('previous')}><Icon name="previous" size={18} /></button>
-            <button className="ctrl-btn" aria-label={session.playing ? '暂停播放' : '播放'} disabled={controlling || !session.toggle} onClick={() => void control('toggle')}><Icon name={session.playing ? 'pause' : 'play'} size={22} /></button>
-            <button className="ctrl-btn" aria-label="下一曲" disabled={controlling || !session.next} onClick={() => void control('next')}><Icon name="next" size={18} /></button>
+            <button className="ctrl-btn" aria-label={t('media.control.previous')} disabled={controlling || !session.previous} onClick={() => void control('previous')}><Icon name="previous" size={18} /></button>
+            <button className="ctrl-btn" aria-label={session.playing ? t('media.control.pause') : t('media.control.play')} disabled={controlling || !session.toggle} onClick={() => void control('toggle')}><Icon name={session.playing ? 'pause' : 'play'} size={22} /></button>
+            <button className="ctrl-btn" aria-label={t('media.control.next')} disabled={controlling || !session.next} onClick={() => void control('next')}><Icon name="next" size={18} /></button>
           </div>
           {error && <div className="media-error" role="status">{error}</div>}
         </>}

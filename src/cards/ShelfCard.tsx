@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-dialog'
 import { Icon } from '../icons'
+import { useI18n } from '../locale'
 import { fileName } from '../shelf'
 import { message, native } from '../native'
 
@@ -15,16 +16,17 @@ interface Props {
 }
 
 export function ShelfCard({ paths, dragging, add, remove, notify, onPicking }: Props) {
+  const { t } = useI18n()
   const [selecting, setSelecting] = useState(false)
   async function choose() {
     if (!native) {
-      notify('请在桌面应用中选择文件')
+      notify(t('shelf.nativeOnly'))
       return
     }
     setSelecting(true)
     onPicking(true)
     try {
-      const chosen = await open({ multiple: true, directory: false, title: '选择要暂存路径的文件' })
+      const chosen = await open({ multiple: true, directory: false, title: t('shelf.dialog.title') })
       if (chosen?.length) add(chosen)
     } catch (error) {
       notify(message(error))
@@ -37,7 +39,7 @@ export function ShelfCard({ paths, dragging, add, remove, notify, onPicking }: P
   async function copy(path: string) {
     try {
       await invoke('shelf_copy_path', { path })
-      notify('已复制')
+      notify(t('common.copied'))
     } catch (error) {
       notify(message(error))
     }
@@ -45,18 +47,18 @@ export function ShelfCard({ paths, dragging, add, remove, notify, onPicking }: P
 
   return <div className="shelf-grid">
     <button className={`shelf-drop ${dragging ? 'dragging' : ''}`} disabled={selecting}
-      onClick={() => void choose()} aria-label="拖入或选择文件暂存路径">
+      onClick={() => void choose()} aria-label={t('shelf.drop.aria')}>
       <Icon name="upload" size={22} />
-      <span>{dragging ? '松手暂存文件路径' : '拖入文件暂存'}</span>
-      <small>或点击选择</small>
+      <span>{dragging ? t('shelf.drop.dragging') : t('shelf.drop.idle')}</span>
+      <small>{t('shelf.drop.hint')}</small>
     </button>
-    {paths.length ? <ul className="shelf-files" aria-label="已暂存路径">
+    {paths.length ? <ul className="shelf-files" aria-label={t('shelf.list.aria')}>
       {paths.map(path => <li className="file-chip" key={path}>
-        <button className="file-copy" title={path} aria-label={`复制 ${fileName(path)} 的路径`} onClick={() => void copy(path)}>
-          <Icon name="file" size={21} /><strong>{fileName(path)}</strong><span>复制路径</span>
+        <button className="file-copy" title={path} aria-label={t('shelf.copy.aria', { name: fileName(path) })} onClick={() => void copy(path)}>
+          <Icon name="file" size={21} /><strong>{fileName(path)}</strong><span>{t('shelf.copy')}</span>
         </button>
-        <button className="icon-btn remove" aria-label={`移除 ${fileName(path)} 的记录`} onClick={() => remove(path)}><Icon name="close" size={13} /></button>
+        <button className="icon-btn remove" aria-label={t('shelf.remove.aria', { name: fileName(path) })} onClick={() => remove(path)}><Icon name="close" size={13} /></button>
       </li>)}
-    </ul> : <p className="empty-note">还没有暂存路径。</p>}
+    </ul> : <p className="empty-note">{t('shelf.empty')}</p>}
   </div>
 }

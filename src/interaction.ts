@@ -1,3 +1,4 @@
+import type { LocaleMode } from './i18n'
 import type { WeatherCityCandidate } from './native'
 import { normalizeWeatherCities } from './weatherCities'
 
@@ -28,6 +29,7 @@ export const CARD_CATALOG: Record<IslandCardId, CardMeta> = {
 
 export interface Preferences {
   theme: ThemeMode
+  locale: LocaleMode
   trigger: 'hover' | 'click'
   shortcut: 'shift_space' | 'alt_space' | 'off'
   passthrough: boolean
@@ -46,6 +48,7 @@ export interface Preferences {
 
 export const initialPreferences: Preferences = {
   theme: 'system',
+  locale: 'system',
   trigger: 'hover',
   shortcut: 'shift_space',
   passthrough: false,
@@ -110,9 +113,11 @@ export function parsePreferences(raw: string | null): Preferences {
     const companion = value.homeCompanion
     const compact = value.compactDisplay
     const theme = value.theme === 'dark' || value.theme === 'light' ? value.theme : 'system'
+    const locale: LocaleMode = value.locale === 'zh-CN' || value.locale === 'en-US' ? value.locale : 'system'
 
     return {
       theme,
+      locale,
       trigger: value.trigger === 'click' ? 'click' : 'hover',
       shortcut: value.shortcut === 'alt_space' || value.shortcut === 'off' ? value.shortcut : 'shift_space',
       passthrough: value.shortcut !== 'off' && value.passthrough === true,

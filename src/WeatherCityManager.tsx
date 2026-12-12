@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { Icon } from './icons'
 import type { Preferences } from './interaction'
+import { useI18n } from './locale'
 import { message, native } from './native'
 import type { WeatherCityCandidate } from './native'
 import { cityLabel, latestRequest } from './weatherCities'
@@ -13,6 +14,7 @@ export function WeatherCityManager({ prefs, onChange, onClose }: {
   onChange: (action: CityAction) => void
   onClose?: () => void
 }) {
+  const { t } = useI18n()
   const [search, setSearch] = useState('')
   const [results, setResults] = useState<WeatherCityCandidate[]>([])
   const [state, setState] = useState<'idle' | 'searching' | 'done' | 'error'>('idle')
@@ -62,11 +64,11 @@ export function WeatherCityManager({ prefs, onChange, onClose }: {
     }
   }}>
     <div className="weather-mgr-head">
-      <strong>管理天气城市</strong>
-      {onClose && <button className="icon-btn" onClick={onClose} title="返回天气" aria-label="返回天气"><Icon name="close" size={14} /></button>}
+      <strong>{t('weather.city.manage')}</strong>
+      {onClose && <button className="icon-btn" onClick={onClose} title={t('weather.city.back')} aria-label={t('weather.city.back')}><Icon name="close" size={14} /></button>}
     </div>
     <form className="weather-search-row" onSubmit={event => void runSearch(event)}>
-      <input className="island-input" aria-label="搜索城市名" placeholder="搜索城市名（如 北京、Tokyo）"
+      <input className="island-input" aria-label={t('weather.city.searchLabel')} placeholder={t('weather.city.searchPlaceholder')}
         value={search} onChange={event => {
           requests.invalidate()
           setSearch(event.target.value)
@@ -75,11 +77,11 @@ export function WeatherCityManager({ prefs, onChange, onClose }: {
           setError('')
         }} autoFocus={Boolean(onClose)} />
       <button className="pill-btn small primary" disabled={!search.trim() || state === 'searching'}>
-        {state === 'searching' ? '搜索中' : state === 'error' ? '重试' : '搜索'}
+        {state === 'searching' ? t('weather.city.searching') : state === 'error' ? t('weather.city.retry') : t('weather.city.search')}
       </button>
     </form>
     {(error || (state === 'done' && results.length === 0)) &&
-      <small className="city-search-message" role="status">{error || '未找到匹配的城市。'}</small>}
+      <small className="city-search-message" role="status">{error || t('weather.city.noMatch')}</small>}
     {results.length > 0 && <div className="city-chips">
       {results.map(location => <button className="city-pill result" key={location.id}
         onClick={() => update({ type: 'pick', location })}>
@@ -88,13 +90,13 @@ export function WeatherCityManager({ prefs, onChange, onClose }: {
     </div>}
     <div className="city-chips">
       {prefs.weatherCities.map(city => {
-        const label = cityLabel(city, prefs.weatherLocations)
+        const label = city ? cityLabel(city, prefs.weatherLocations) : t('weather.city.auto')
         const selected = city === prefs.weatherCity
         const region = prefs.weatherLocations[city]?.region
         return <div className={`city-pill ${selected ? 'active' : ''}`} key={city || '__auto__'}>
           <button title={region} aria-pressed={selected}
             onClick={() => update({ type: 'select', city })}>{label}{region ? ` · ${region}` : ''}</button>
-          {city && <button className="city-del" aria-label={`移除 ${label}`}
+          {city && <button className="city-del" aria-label={t('weather.city.remove', { name: label })}
             onClick={() => update({ type: 'remove', city })}>×</button>}
         </div>
       })}

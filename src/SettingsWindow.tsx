@@ -6,8 +6,10 @@ import type { Update } from '@tauri-apps/plugin-updater'
 import { useCallback, useEffect, useState } from 'react'
 import { Icon } from './icons'
 import type { IconName } from './icons'
+import type { LocaleMode, TranslationKey } from './i18n'
+import { createTranslator, resolveLocale } from './i18n'
+import { I18nProvider } from './locale'
 import {
-  CARD_CATALOG,
   DISMISSED_UPDATE_KEY,
   moveCardOrder,
   parsePreferences,
@@ -35,6 +37,24 @@ const cardIcons: Record<IslandCardId, IconName> = {
   agents: 'agents',
 }
 
+const cardTitleKeys: Record<IslandCardId, TranslationKey> = {
+  media: 'app.card.media',
+  shelf: 'app.card.shelf',
+  weather: 'settings.cards.weather.title',
+  calendar: 'app.card.calendar',
+  clipboard: 'settings.cards.clipboard.title',
+  agents: 'app.card.agents',
+}
+
+const cardDescKeys: Record<IslandCardId, TranslationKey> = {
+  media: 'settings.cards.media.desc',
+  shelf: 'settings.cards.shelf.desc',
+  weather: 'settings.cards.weather.desc',
+  calendar: 'settings.cards.calendar.desc',
+  clipboard: 'settings.cards.clipboard.desc',
+  agents: 'settings.cards.agents.desc',
+}
+
 export function SettingsWindow() {
   const initialTab = new URLSearchParams(window.location.search).get('tab')
   const [tab, setTab] = useState<Tab>(
@@ -47,12 +67,14 @@ export function SettingsWindow() {
   const [info, setInfo] = useState<PlatformInfo>({
     os: 'macos',
     arch: 'aarch64',
-    version: '0.3.1',
+    version: '0.3.2',
     autostartSupported: false,
     calendarSupported: true,
     calendarNativeSync: true,
     trayAvailable: true,
   })
+  const resolvedLocale = resolveLocale(prefs.locale, typeof navigator !== 'undefined' ? navigator.language : 'zh-CN')
+  const t = createTranslator(resolvedLocale)
   const [autostart, setAutostart] = useState(false)
   const calendar = useCalendar(undefined, info.calendarNativeSync)
   const calStatus = calendar.status
@@ -210,12 +232,12 @@ export function SettingsWindow() {
     }
     setPendingUpdate(null)
     setUpdateState('idle')
-    setUpdateMsg('已跳过当前更新提醒，蓝色提示点已清除。')
+    setUpdateMsg(t('update.dismissed'))
   }
 
   const activePreview = visibleCardIds(prefs)
 
-  return <div className="settings-shell" data-theme={resolvedTheme}>
+  return <I18nProvider mode={prefs.locale}><div className="settings-shell" data-theme={resolvedTheme}>
     <aside className="settings-sidebar">
       <div className="settings-brand">
         <span className="settings-logo" />
@@ -225,27 +247,27 @@ export function SettingsWindow() {
         </div>
       </div>
 
-      <nav className="settings-nav" aria-label="设置分类">
+      <nav className="settings-nav" aria-label={t('settings.nav.label')}>
         <button className={tab === 'pages' ? 'active' : ''} onClick={() => setTab('pages')}>
-          <Icon name="home" size={15} /><span>页面与顺序</span>
+          <Icon name="home" size={14} /><span>{t('settings.nav.pages')}</span>
         </button>
         <button className={tab === 'appearance' ? 'active' : ''} onClick={() => setTab('appearance')}>
-          <Icon name="sun" size={15} /><span>主题与外观</span>
+          <Icon name="sun" size={14} /><span>{t('settings.nav.appearance')}</span>
         </button>
         <button className={tab === 'modules' ? 'active' : ''} onClick={() => setTab('modules')}>
-          <Icon name="weather" size={15} /><span>天气与日历</span>
+          <Icon name="weather" size={14} /><span>{t('settings.nav.modules')}</span>
         </button>
         <button className={tab === 'behavior' ? 'active' : ''} onClick={() => setTab('behavior')}>
-          <Icon name="settings" size={15} /><span>触发与系统</span>
+          <Icon name="settings" size={14} /><span>{t('settings.nav.behavior')}</span>
         </button>
         <button className={tab === 'updates' ? 'active' : ''} onClick={() => setTab('updates')}>
-          <Icon name="download" size={15} /><span>自动更新</span>
+          <Icon name="download" size={14} /><span>{t('settings.nav.updates')}</span>
         </button>
       </nav>
 
       <div className="settings-sidebar-foot">
         <button className="danger-btn" onClick={() => { if (native) void invoke('window_quit') }}>
-          {info.os === 'macos' ? '关闭偏好设置' : '彻底退出 OmniIsland'}
+          {info.os === 'macos' ? t('settings.quit.closePreferences') : t('settings.quit.quitApp')}
         </button>
       </div>
     </aside>
@@ -253,46 +275,45 @@ export function SettingsWindow() {
     <main className="settings-content">
       {tab === 'pages' && <section className="settings-section">
         <header>
-          <h1>灵动岛页面编辑</h1>
-          <p>开关卡片或调整顶部图标顺序，修改即时同步到灵动岛。</p>
+          <h1>{t('settings.pages.title')}</h1>
+          <p>{t('settings.pages.desc')}</p>
         </header>
 
         <div className="preview-strip-card">
-          <span className="preview-label">顶栏实时预览</span>
+          <span className="preview-label">{t('settings.preview.label')}</span>
           <div className="preview-island-bar">
             <div className="preview-icons">
-              {activePreview.map(id => <span className="preview-icon" key={id} title={CARD_CATALOG[id].title}>
-                <Icon name={cardIcons[id]} size={15} />
+              {activePreview.map(id => <span className="preview-icon" key={id} title={t(cardTitleKeys[id])}>
+                <Icon name={cardIcons[id]} size={14} />
               </span>)}
             </div>
-            <span className="preview-icon" title="设置"><Icon name="settings" size={15} /></span>
+            <span className="preview-icon" title={t('settings.preview.settings')}><Icon name="settings" size={14} /></span>
           </div>
         </div>
 
         <div className="editor-list">
           {prefs.cardOrder.map((id, index) => {
-            const meta = CARD_CATALOG[id]
             const enabled = prefs.enabledCards[id] !== false
             const activeCount = activePreview.length
             return <div className="editor-row" key={id}>
               <div className="editor-row-info">
-                <span className="editor-row-icon"><Icon name={cardIcons[id]} size={16} /></span>
+                <span className="editor-row-icon"><Icon name={cardIcons[id]} size={15} /></span>
                 <div>
-                  <strong>{meta.title}</strong>
-                  <p>{meta.description}</p>
+                  <strong>{t(cardTitleKeys[id])}</strong>
+                  <p>{t(cardDescKeys[id])}</p>
                 </div>
               </div>
               <div className="editor-row-actions">
-                <button className="mini-btn" disabled={index === 0} title="上移" onClick={() => reorderCard(id, -1)}>
+                <button className="mini-btn" disabled={index === 0} title={t('settings.editor.moveUp')} onClick={() => reorderCard(id, -1)}>
                   <Icon name="up" size={13} />
                 </button>
-                <button className="mini-btn" disabled={index === prefs.cardOrder.length - 1} title="下移" onClick={() => reorderCard(id, 1)}>
+                <button className="mini-btn" disabled={index === prefs.cardOrder.length - 1} title={t('settings.editor.moveDown')} onClick={() => reorderCard(id, 1)}>
                   <Icon name="down" size={13} />
                 </button>
                 <label className="switch">
                   <input type="checkbox" checked={enabled} disabled={enabled && activeCount <= 1}
+                    aria-label={t(cardTitleKeys[id])}
                     onChange={() => toggleCard(id)} />
-                  <span>{enabled ? '启用' : '隐藏'}</span>
                 </label>
               </div>
             </div>
@@ -302,26 +323,26 @@ export function SettingsWindow() {
         <div className="settings-card">
           <div className="field-row">
             <div>
-              <strong>主页右侧伴随模块</strong>
-              <p>选择展开主页右侧展示的快捷信息卡片</p>
+              <strong>{t('settings.pages.companion.title')}</strong>
+              <p>{t('settings.pages.companion.desc')}</p>
             </div>
             <select value={prefs.homeCompanion} onChange={e => commitPrefs({ ...prefs, homeCompanion: e.target.value as CompanionId })}>
-              <option value="none">留白（纯享媒体）</option>
-              <option value="weather">实时天气</option>
-              <option value="calendar">今日日程</option>
-              <option value="agents">Agent 用量</option>
+              <option value="none">{t('settings.pages.companion.none')}</option>
+              <option value="weather">{t('settings.cards.weather.title')}</option>
+              <option value="calendar">{t('calendar.companion.title')}</option>
+              <option value="agents">{t('app.card.agents')}</option>
             </select>
           </div>
 
           <div className="field-row">
             <div>
-              <strong>收起态胶囊显示</strong>
-              <p>灵动岛未展开时默认展示的内容</p>
+              <strong>{t('settings.pages.compact.title')}</strong>
+              <p>{t('settings.pages.compact.desc')}</p>
             </div>
             <select value={prefs.compactDisplay} onChange={e => commitPrefs({ ...prefs, compactDisplay: e.target.value as CompactDisplayId })}>
-              <option value="media">媒体波形</option>
-              <option value="weather">城市温度</option>
-              <option value="agents">Agent 状态</option>
+              <option value="media">{t('settings.pages.compact.media')}</option>
+              <option value="weather">{t('settings.pages.compact.weather')}</option>
+              <option value="agents">{t('settings.pages.compact.agents')}</option>
             </select>
           </div>
         </div>
@@ -329,15 +350,15 @@ export function SettingsWindow() {
 
       {tab === 'appearance' && <section className="settings-section">
         <header>
-          <h1>主题与外观</h1>
-          <p>支持纯黑、纯白两套极简纯色主题，或跟随操作系统外观自动切换。</p>
+          <h1>{t('settings.appearance.title')}</h1>
+          <p>{t('settings.appearance.desc')}</p>
         </header>
 
         <div className="theme-grid">
           {([
-            { id: 'dark', title: '纯黑深色', desc: '纯粹黑底，与 Mac 刘海融为一体' },
-            { id: 'light', title: '纯白浅色', desc: '高对比纯白卡片，日间清晰通透' },
-            { id: 'system', title: '跟随系统', desc: '随系统深色 / 浅色模式自动切换' },
+            { id: 'dark', title: t('settings.appearance.dark.title'), desc: t('settings.appearance.dark.desc') },
+            { id: 'light', title: t('settings.appearance.light.title'), desc: t('settings.appearance.light.desc') },
+            { id: 'system', title: t('common.followSystem'), desc: t('settings.appearance.system.desc') },
           ] as Array<{ id: ThemeMode; title: string; desc: string }>).map(opt => (
             <button key={opt.id}
               className={`theme-card ${prefs.theme === opt.id ? 'active' : ''}`}
@@ -348,12 +369,31 @@ export function SettingsWindow() {
             </button>
           ))}
         </div>
+
+        <div className="settings-card">
+          <div className="field-row">
+            <div>
+              <strong>{t('settings.language.title')}</strong>
+              <p>{t('settings.language.desc')}</p>
+            </div>
+            <select aria-label={t('settings.language.title')} value={prefs.locale}
+              onChange={e => {
+                const v = e.target.value
+                const locale: LocaleMode = v === 'zh-CN' || v === 'en-US' ? v : 'system'
+                commitPrefs({ ...prefs, locale })
+              }}>
+              <option value="system">{t('common.followSystem')}</option>
+              <option value="zh-CN">{t('settings.language.zh')}</option>
+              <option value="en-US">{t('settings.language.en')}</option>
+            </select>
+          </div>
+        </div>
       </section>}
 
       {tab === 'modules' && <section className="settings-section">
         <header>
-          <h1>天气与日历设置</h1>
-          <p>管理多城市天气关注列表以及日历同步来源。</p>
+          <h1>{t('settings.modules.title')}</h1>
+          <p>{t('settings.modules.desc')}</p>
         </header>
 
         <div className="settings-card">
@@ -361,12 +401,12 @@ export function SettingsWindow() {
 
           <div className="field-row">
             <div>
-              <strong>温度单位</strong>
-              <p>统一作用于灵动岛天气页与胶囊温度</p>
+              <strong>{t('settings.modules.unit.title')}</strong>
+              <p>{t('settings.modules.unit.desc')}</p>
             </div>
             <select value={prefs.weatherUnit} onChange={e => commitPrefs({ ...prefs, weatherUnit: e.target.value === 'F' ? 'F' : 'C' })}>
-              <option value="C">摄氏度 (℃)</option>
-              <option value="F">华氏度 (℉)</option>
+              <option value="C">{t('settings.modules.unit.celsius')}</option>
+              <option value="F">{t('settings.modules.unit.fahrenheit')}</option>
             </select>
           </div>
         </div>
@@ -374,13 +414,13 @@ export function SettingsWindow() {
         <div className="settings-card">
           <div className="field-row">
             <div>
-              <strong>{info.calendarNativeSync ? 'macOS 系统日历双向同步' : '本地月历与日程存储'}</strong>
-              {!info.calendarNativeSync && <p>当前系统使用本地 JSON 持久化日程。</p>}
+              <strong>{info.calendarNativeSync ? t('settings.modules.calendar.native.title') : t('settings.modules.calendar.local.title')}</strong>
+              {!info.calendarNativeSync && <p>{t('settings.modules.calendar.local.desc')}</p>}
             </div>
             {info.calendarNativeSync ? (calStatus?.permission === 'authorized'
-              ? <span className="status-pill ok">已授权 · {calStatus.calendarCount} 个日历</span>
+              ? <span className="status-pill ok">{t('settings.modules.calendar.authorized', { count: calStatus.calendarCount })}</span>
               : null)
-              : <span className="status-pill ok">本地存储已就绪</span>}
+              : <span className="status-pill ok">{t('settings.modules.calendar.localReady')}</span>}
           </div>
           {info.calendarNativeSync && (calendar.requesting || calStatus?.permission !== 'authorized') &&
             <div className="field-row"><CalendarAccess calendar={calendar} /></div>}
@@ -389,26 +429,26 @@ export function SettingsWindow() {
 
       {tab === 'behavior' && <section className="settings-section">
         <header>
-          <h1>触发与系统行为</h1>
-          <p>配置悬停展开、全局快捷键及后台驻留策略。</p>
+          <h1>{t('settings.behavior.title')}</h1>
+          <p>{t('settings.behavior.desc')}</p>
         </header>
 
         <div className="settings-card">
           <div className="field-row">
             <div>
-              <strong>展开触发方式</strong>
-              <p>悬停模式移入 150ms 自动展开，移出 260ms 自动收起</p>
+              <strong>{t('settings.behavior.trigger.title')}</strong>
+              <p>{t('settings.behavior.trigger.desc')}</p>
             </div>
             <select value={prefs.trigger} onChange={e => commitPrefs({ ...prefs, trigger: e.target.value === 'click' ? 'click' : 'hover' })}>
-              <option value="hover">悬停展开</option>
-              <option value="click">点击展开</option>
+              <option value="hover">{t('settings.behavior.trigger.hover')}</option>
+              <option value="click">{t('settings.behavior.trigger.click')}</option>
             </select>
           </div>
 
           <div className="field-row">
             <div>
-              <strong>全局呼出快捷键</strong>
-              <p>在任意应用中展开或收起灵动岛</p>
+              <strong>{t('settings.behavior.shortcut.title')}</strong>
+              <p>{t('settings.behavior.shortcut.desc')}</p>
             </div>
             <select value={prefs.shortcut} onChange={e => {
               const v = e.target.value
@@ -417,14 +457,14 @@ export function SettingsWindow() {
             }}>
               <option value="shift_space">{info.os === 'macos' ? '⌘ + Shift + Space' : 'Ctrl + Shift + Space'}</option>
               <option value="alt_space">{info.os === 'macos' ? 'Option + Shift + Space' : 'Alt + Shift + Space'}</option>
-              <option value="off">关闭</option>
+              <option value="off">{t('settings.behavior.shortcut.off')}</option>
             </select>
           </div>
 
           <div className="field-row">
             <div>
-              <strong>收起时鼠标穿透</strong>
-              <p>鼠标点击与悬停直接穿透到底层窗口，仅通过快捷键展开</p>
+              <strong>{t('settings.behavior.passthrough.title')}</strong>
+              <p>{t('settings.behavior.passthrough.desc')}</p>
             </div>
             <input type="checkbox" checked={prefs.passthrough} disabled={prefs.shortcut === 'off'}
               onChange={e => commitPrefs({ ...prefs, passthrough: e.target.checked })} />
@@ -432,8 +472,8 @@ export function SettingsWindow() {
 
           <div className="field-row">
             <div>
-              <strong>全屏自动避让</strong>
-              <p>全屏应用前台时自动隐藏灵动岛</p>
+              <strong>{t('settings.behavior.fullscreen.title')}</strong>
+              <p>{t('settings.behavior.fullscreen.desc')}</p>
             </div>
             <input type="checkbox" checked={prefs.avoidFullscreen} disabled={info.os !== 'macos'}
               onChange={e => commitPrefs({ ...prefs, avoidFullscreen: e.target.checked })} />
@@ -441,8 +481,8 @@ export function SettingsWindow() {
 
           <div className="field-row">
             <div>
-              <strong>最大化时收成指示条</strong>
-              <p>最大化应用窗口时避免遮挡标题栏</p>
+              <strong>{t('settings.behavior.maximize.title')}</strong>
+              <p>{t('settings.behavior.maximize.desc')}</p>
             </div>
             <input type="checkbox" checked={prefs.maximizeHint} disabled={info.os !== 'macos'}
               onChange={e => commitPrefs({ ...prefs, maximizeHint: e.target.checked })} />
@@ -452,14 +492,14 @@ export function SettingsWindow() {
         <div className="settings-card">
           {info.autostartSupported ? <div className="field-row">
             <div>
-              <strong>开机自动启动</strong>
-              <p>{info.os === 'windows' ? '随 Windows 登录静默启动至托盘' : '写入 XDG autostart 随桌面登录启动'}</p>
+              <strong>{t('settings.behavior.autostart.title')}</strong>
+              <p>{info.os === 'windows' ? t('settings.behavior.autostart.windows') : t('settings.behavior.autostart.linux')}</p>
             </div>
             <input type="checkbox" checked={autostart} onChange={e => void toggleAutostart(e.target.checked)} />
           </div> : <div className="field-row">
             <div>
-              <strong>macOS ⌘Q 驻留模式</strong>
-              <p>按 ⌘Q 仅退出程序坞（Dock），灵动岛与顶部菜单栏图标保持运行；右键菜单栏图标可随时打开设置或彻底退出。</p>
+              <strong>{t('settings.behavior.resident.title')}</strong>
+              <p>{t('settings.behavior.resident.desc')}</p>
             </div>
           </div>}
         </div>
@@ -467,15 +507,15 @@ export function SettingsWindow() {
 
       {tab === 'updates' && <section className="settings-section">
         <header>
-          <h1>自动更新与关于</h1>
-          <p>开启自动检查后，发现新版将在灵动岛设置图标右上角显示蓝色提示点。</p>
+          <h1>{t('update.page.title')}</h1>
+          <p>{t('update.page.desc')}</p>
         </header>
 
         <div className="settings-card">
           <div className="field-row">
             <div>
-              <strong>自动检查更新</strong>
-              <p>后台定期轮询 GitHub Release；检测到新版本时在收起态与展开态显示蓝色提示点</p>
+              <strong>{t('update.autoCheck.title')}</strong>
+              <p>{t('update.autoCheck.desc')}</p>
             </div>
             <input type="checkbox" checked={prefs.autoCheckUpdate}
               onChange={e => commitPrefs({ ...prefs, autoCheckUpdate: e.target.checked })} />
@@ -484,34 +524,34 @@ export function SettingsWindow() {
           <div className="field-row">
             <div>
               <strong>OmniIsland v{info.version}</strong>
-              <p>平台：{info.os} ({info.arch})</p>
+              <p>{t('update.about.platform', { os: info.os, arch: info.arch })}</p>
             </div>
             <button className="pill-btn small primary" disabled={updateState === 'checking' || updateState === 'downloading'}
               onClick={() => void checkForUpdate(true)}>
-              {updateState === 'checking' ? '检查中…' : '立即检查更新'}
+              {updateState === 'checking' ? t('update.checking') : t('update.check')}
             </button>
           </div>
 
           {updateState === 'prompt' && pendingUpdate && <div className="update-box">
             <div className="update-box-head">
-              <strong>发现新版本 v{pendingUpdate.version}，是否下载更新？</strong>
+              <strong>{t('update.prompt', { version: pendingUpdate.version })}</strong>
             </div>
-            <p className="update-notes">{pendingUpdate.body || '包含功能升级与三端稳定性优化。'}</p>
+            <p className="update-notes">{pendingUpdate.body || t('update.notes.fallback')}</p>
             <div className="update-actions">
-              <button className="pill-btn small primary" onClick={() => void confirmDownloadUpdate()}>是，立即下载并重启</button>
-              <button className="pill-btn small" onClick={declineUpdate}>否，暂不更新</button>
+              <button className="pill-btn small primary" onClick={() => void confirmDownloadUpdate()}>{t('update.confirm')}</button>
+              <button className="pill-btn small" onClick={declineUpdate}>{t('update.decline')}</button>
             </div>
           </div>}
 
           {updateState === 'downloading' && <div className="update-box">
-            <strong>正在下载更新安装包… {progress}%</strong>
+            <strong>{t('update.progress', { percent: progress })}</strong>
             <div className="update-prog"><span style={{ width: `${progress}%` }} /></div>
-            <p className="update-notes">下载并校验签名完成后将自动重启应用。</p>
+            <p className="update-notes">{t('update.restartNote')}</p>
           </div>}
 
           {updateMsg && <p className={`update-status ${updateState === 'error' ? 'err' : ''}`}>{updateMsg}</p>}
         </div>
       </section>}
     </main>
-  </div>
+  </div></I18nProvider>
 }

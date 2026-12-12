@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
+import { useI18n } from '../locale'
 import { message, native } from '../native'
 import type { ClipboardSnapshot } from '../native'
 
-const empty: ClipboardSnapshot = { active: native, entries: [], error: null }
+const empty: ClipboardSnapshot = { active: true, entries: [], error: null }
 
 export function ClipboardCard({ active, notify }: { active: boolean; notify: (text: string) => void }) {
+  const { t } = useI18n()
   const [snapshot, setSnapshot] = useState(empty)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -52,28 +54,28 @@ export function ClipboardCard({ active, notify }: { active: boolean; notify: (te
   return <>
     <div className="clip-toolbar">
       <span className={snapshot.active ? 'recording on' : 'recording'}>
-        <span aria-hidden="true">●</span> {snapshot.active ? '记录中' : '已暂停'}
+        <span aria-hidden="true">●</span> {snapshot.active ? t('clipboard.status.recording') : t('clipboard.status.paused')}
       </span>
       <div className="clip-actions">
         <button className="pill-btn small" disabled={!native || busy}
           onClick={() => void action('clipboard_recording', { enabled: !snapshot.active })}>
-          {snapshot.active ? '暂停' : '启用记录'}
+          {snapshot.active ? t('clipboard.action.pause') : t('clipboard.action.enable')}
         </button>
         <button className="pill-btn small" disabled={!native || busy || !snapshot.entries.length}
-          onClick={() => void action('clipboard_clear', undefined, '已清空')}>清空</button>
+          onClick={() => void action('clipboard_clear', undefined, t('clipboard.notify.cleared'))}>{t('clipboard.action.clear')}</button>
       </div>
     </div>
-    <p className="clip-privacy" role="status">{error || snapshot.error || '仅记录启用后复制的文本，最多 24 条，退出即清空。'}</p>
-    {snapshot.entries.length ? <ul className="clip-list" aria-label="剪贴板历史">
+    <p className="clip-privacy" role="status">{error || snapshot.error || t('clipboard.privacy')}</p>
+    {snapshot.entries.length ? <ul className="clip-list" aria-label={t('clipboard.list.aria')}>
       {snapshot.entries.map(entry => <li key={entry.id}>
         <button className="clip-item" disabled={busy}
-          onClick={() => void action('clipboard_restore', { id: entry.id }, '已复制')}>
+          onClick={() => void action('clipboard_restore', { id: entry.id }, t('common.copied'))}>
           <span className="clip-text">{entry.text}</span>
           <time className="clip-time" dateTime={new Date(entry.copiedAt).toISOString()}>
             {new Date(entry.copiedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
           </time>
         </button>
       </li>)}
-    </ul> : <p className="empty-note">暂无剪贴板记录。</p>}
+    </ul> : <p className="empty-note">{t('clipboard.empty')}</p>}
   </>
 }
