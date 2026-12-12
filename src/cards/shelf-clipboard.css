@@ -14,7 +14,8 @@
 .shelf-mini { flex: 1; height: 19px; padding: 0 4px; border-radius: 6px; font-size: 10px; color: var(--secondary); background: var(--surface); border: 1px solid var(--border); white-space: nowrap; }
 .shelf-mini:hover:enabled { color: var(--text); background: var(--surface-hover); }
 .shelf-mini[aria-pressed="true"] { color: var(--green); border-color: rgba(74, 222, 128, .35); }
-.file-chip .file-copy { padding-bottom: 22px; }
+/* Reserve a top band so the corner controls never sit on top of the file icon. */
+.file-chip .file-copy { padding: 20px 3px 23px; }
 
 .clip-search { display: flex; align-items: center; gap: 6px; margin: 6px 0 2px; }
 .clip-search-input { flex: 1; min-width: 0; height: 25px; padding: 0 10px; border-radius: 99px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font-size: 11.5px; }

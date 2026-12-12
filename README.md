@@ -1,8 +1,8 @@
 # OmniIsland
 
-OmniIsland 是常驻桌面顶部的灵动岛。展开后可以控制音乐、暂存文件路径、查看天气、管理日程、恢复剪贴板文本或查看本机 Agent 用量。
+OmniIsland 是常驻桌面顶部的跨平台五态灵动岛。展开后可以控制音乐（含进度拖动、同步歌词与输出设备）、暂存文件路径、查看天气与预警、管理月/周日历日程与提醒、搜索与恢复剪贴板历史（含图片与敏感过滤）、查看本机 Agent 剩余额度、系统监控及通知中心。
 
-[下载安装](https://github.com/haojiesongedu-lgtm/omni-island/releases/latest) · [v0.3.2 更新说明](docs/releases/v0.3.2.md) · [历史版本](https://github.com/haojiesongedu-lgtm/omni-island/releases) · [开发、验收与发布](docs/maintenance.md)
+[下载安装](https://github.com/haojiesongedu-lgtm/omni-island/releases/latest) · [v0.4.0 更新说明](docs/releases/v0.4.0.md) · [历史版本](https://github.com/haojiesongedu-lgtm/omni-island/releases) · [开发、验收与发布](docs/maintenance.md)
 
 **升级提醒**　每次启动默认记录新复制的文本。处理敏感信息前，请在「剪贴板」页暂停记录，已有历史可单独清空。
 

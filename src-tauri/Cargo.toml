@@ -1,6 +1,6 @@
 [package]
 name = "omni-island"
-version = "0.3.2"
+version = "0.4.0"
 description = "OmniIsland — Cross-platform Dynamic Island desktop utility"
 edition = "2021"
 
