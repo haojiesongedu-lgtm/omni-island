@@ -380,6 +380,7 @@ fn main() {
             calendar::calendar_available,
             calendar::calendar_status,
             calendar::calendar_request_access,
+            calendar::calendar_open_settings,
             calendar::calendar_upsert_event,
             calendar::calendar_delete_event,
             agents::agents_usage_snapshot,

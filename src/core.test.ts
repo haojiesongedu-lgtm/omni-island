@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { artworkAccent, DEFAULT_ACCENT } from './artwork'
+import { buildMonthGrid, eventOnDay, localDayRange } from './calendarDates'
+import { changeWeatherCity, latestRequest } from './weatherCities'
 import { defineCards } from './cards/types'
 import {
   createDwell,
@@ -118,4 +120,65 @@ describe('hover, preferences, theme, and update badge policy', () => {
 it('uses clean cover colors and falls back on missing artwork', () => {
   expect(artworkAccent(new Uint8ClampedArray([25, 25, 25, 255]))).toBe(DEFAULT_ACCENT)
   expect(artworkAccent(new Uint8ClampedArray([220, 80, 60, 255]))).not.toBe(DEFAULT_ACCENT)
+})
+
+describe('calendar month queries', () => {
+  it('uses local grid bounds for a year boundary even with legacy calendarDays=3', () => {
+    expect(parsePreferences('{"calendarDays":3}')).not.toHaveProperty('calendarDays')
+    const { cells, range } = buildMonthGrid(2026, 0)
+    expect(cells[0]?.key).toBe('2025-12-29')
+    expect(cells.at(-1)?.key).toBe('2026-02-08')
+    expect(range).toEqual({
+      startMs: new Date(2025, 11, 29).getTime(),
+      endMs: new Date(2026, 1, 9).getTime(),
+    })
+  })
+
+  it('includes the local day through a DST transition and excludes its next midnight', () => {
+    const date = new Date(2026, 2, 8)
+    const range = localDayRange(date)
+    expect(range.endMs).toBe(new Date(2026, 2, 9).getTime())
+    if (Intl.DateTimeFormat().resolvedOptions().timeZone === 'America/New_York') {
+      expect(range.endMs - range.startMs).toBe(23 * 60 * 60 * 1000)
+    }
+    expect(eventOnDay(range, '2026-03-08')).toBe(true)
+    expect(eventOnDay(range, '2026-03-09')).toBe(false)
+    expect(eventOnDay({ startMs: range.startMs - 2, endMs: range.startMs + 1 }, '2026-03-08')).toBe(true)
+  })
+})
+
+describe('shared weather cities', () => {
+  const tokyo = { id: 1850147, name: '东京', region: '日本', latitude: 35.68, longitude: 139.69 }
+  const beijing = { id: 1816670, name: '北京', region: '中国', latitude: 39.91, longitude: 116.39 }
+
+  it('persists the exact selected candidate and deduplicates it across languages', () => {
+    const added = changeWeatherCity(initialPreferences, { type: 'pick', location: tokyo })
+    const selected = changeWeatherCity(added, { type: 'pick', location: { ...tokyo, name: 'Tokyo' } })
+    const reloaded = parsePreferences(JSON.stringify(selected))
+    expect(reloaded.weatherCities).toEqual(['', 'open-meteo:1850147'])
+    expect(reloaded.weatherCity).toBe(reloaded.weatherCities[1])
+    expect(reloaded.weatherLocations[reloaded.weatherCity]).toMatchObject({ name: 'Tokyo', latitude: 35.68 })
+  })
+
+  it('falls back to the first saved city and then to auto when deleting the active city', () => {
+    const first = changeWeatherCity(initialPreferences, { type: 'pick', location: beijing })
+    const second = changeWeatherCity(first, { type: 'pick', location: tokyo })
+    const next = changeWeatherCity(second, { type: 'remove', city: second.weatherCity })
+    expect(next.weatherCity).toBe(first.weatherCity)
+    expect(next.weatherLocations[second.weatherCity]).toBeUndefined()
+    const empty = changeWeatherCity(next, { type: 'remove', city: next.weatherCity })
+    expect(parsePreferences(JSON.stringify(empty)).weatherCities).toEqual([''])
+    expect(empty.weatherCity).toBe('')
+  })
+
+  it('invalidates responses on typing and after a retry', () => {
+    const requests = latestRequest()
+    const oldQuery = requests.begin()
+    requests.invalidate()
+    expect(oldQuery()).toBe(false)
+    const failed = requests.begin()
+    const retry = requests.begin()
+    expect(failed()).toBe(false)
+    expect(retry()).toBe(true)
+  })
 })

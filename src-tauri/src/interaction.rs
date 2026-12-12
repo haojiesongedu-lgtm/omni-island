@@ -225,8 +225,8 @@ pub fn window_engage(window: WebviewWindow) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn window_release(window: WebviewWindow) -> Result<(), String> {
-    dispatch(&window, release)
+pub fn window_release(window: WebviewWindow, keep_expanded: Option<bool>) -> Result<(), String> {
+    dispatch(&window, move |window| release_focus(window, keep_expanded.unwrap_or(false)))
 }
 
 fn dispatch(
@@ -261,6 +261,10 @@ pub fn engage(window: &WebviewWindow) {
 }
 
 pub fn release(window: &WebviewWindow) {
+    release_focus(window, false);
+}
+
+fn release_focus(window: &WebviewWindow, keep_expanded: bool) {
     let settings_visible = window
         .app_handle()
         .get_webview_window("settings")
@@ -272,7 +276,7 @@ pub fn release(window: &WebviewWindow) {
             .interaction
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        state.expanded = false;
+        state.expanded = keep_expanded;
         state.engaged = false;
         if settings_visible {
             state.last_target = None;
@@ -298,11 +302,16 @@ pub fn open_panel(window: &WebviewWindow) {
 
 pub fn toggle(window: &WebviewWindow) {
     let overlay = window.state::<Overlay>();
-    let expanded = overlay
-        .interaction
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .expanded;
+    let expanded = {
+        let state = overlay
+            .interaction
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if state.busy {
+            return;
+        }
+        state.expanded
+    };
     if expanded {
         release(window);
         let _ = window.emit("island-request", "close");

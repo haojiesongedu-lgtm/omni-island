@@ -57,6 +57,7 @@ export interface DailySlot {
 }
 
 export interface WeatherCityCandidate {
+  id: number
   name: string
   region: string
   latitude: number
@@ -111,6 +112,7 @@ export interface CalendarStatus {
   available: boolean
   nativeSync?: boolean
   permission: 'authorized' | 'not_determined' | 'denied' | 'restricted' | 'write_only' | 'unsupported'
+  calendarCount: number
   calendars: CalendarSource[]
   events: CalendarEventItem[]
 }

@@ -275,7 +275,9 @@ button.top-icon-btn:hover, .icon-btn:hover { background: var(--surface); color: 
 .weather-city-mgr { height: 100%; display: flex; flex-direction: column; gap: 8px; }
 .weather-mgr-head { display: flex; align-items: center; justify-content: space-between; font-size: 12.5px; }
 .weather-search-row { display: flex; gap: 6px; }
-.weather-search-row input { flex: 1; }
+.weather-search-row input { flex: 1; min-width: 0; }
+.city-search-message { flex-shrink: 0; color: var(--muted); }
+.settings-card > .weather-city-mgr { height: auto; padding: 12px 0; }
 .city-chips { display: flex; flex-wrap: wrap; gap: 6px; overflow-y: auto; align-content: flex-start; }
 .city-chips.compact { justify-content: flex-end; max-width: 340px; }
 .city-pill { display: inline-flex; align-items: center; gap: 5px; padding: 4px 10px; border-radius: 999px; background: var(--surface); border: 1px solid var(--border); font-size: 11.5px; }

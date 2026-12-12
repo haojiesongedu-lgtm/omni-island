@@ -9,16 +9,20 @@ import type { IconName } from './icons'
 import {
   CARD_CATALOG,
   DISMISSED_UPDATE_KEY,
-  initialPreferences,
   moveCardOrder,
   parsePreferences,
+  readPreferences,
   resolveTheme,
   SETTINGS_KEY,
   visibleCardIds,
 } from './interaction'
 import type { CompactDisplayId, CompanionId, IslandCardId, Preferences, ThemeMode } from './interaction'
 import { message, native } from './native'
-import type { CalendarStatus, PlatformInfo } from './native'
+import type { PlatformInfo } from './native'
+import { CalendarAccess } from './CalendarAccess'
+import { useCalendar } from './calendar'
+import { WeatherCityManager } from './WeatherCityManager'
+import { changeWeatherCity } from './weatherCities'
 
 type Tab = 'pages' | 'appearance' | 'modules' | 'behavior' | 'updates'
 
@@ -31,11 +35,6 @@ const cardIcons: Record<IslandCardId, IconName> = {
   agents: 'agents',
 }
 
-function loadPrefs(): Preferences {
-  try { return parsePreferences(localStorage.getItem(SETTINGS_KEY)) }
-  catch { return initialPreferences }
-}
-
 export function SettingsWindow() {
   const initialTab = new URLSearchParams(window.location.search).get('tab')
   const [tab, setTab] = useState<Tab>(
@@ -43,7 +42,7 @@ export function SettingsWindow() {
       ? initialTab
       : 'pages',
   )
-  const [prefs, setPrefs] = useState<Preferences>(loadPrefs)
+  const [prefs, setPrefs] = useState(() => readPreferences())
   const [systemDark, setSystemDark] = useState(() => window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? true)
   const [info, setInfo] = useState<PlatformInfo>({
     os: 'macos',
@@ -55,12 +54,12 @@ export function SettingsWindow() {
     trayAvailable: true,
   })
   const [autostart, setAutostart] = useState(false)
-  const [calStatus, setCalStatus] = useState<CalendarStatus | null>(null)
+  const calendar = useCalendar(undefined, info.calendarNativeSync)
+  const calStatus = calendar.status
   const [pendingUpdate, setPendingUpdate] = useState<Update | null>(null)
   const [updateState, setUpdateState] = useState<'idle' | 'checking' | 'prompt' | 'latest' | 'downloading' | 'error'>('idle')
   const [updateMsg, setUpdateMsg] = useState('')
   const [progress, setProgress] = useState(0)
-  const [cityInput, setCityInput] = useState('')
 
   const resolvedTheme = resolveTheme(prefs.theme, systemDark)
 
@@ -113,7 +112,6 @@ export function SettingsWindow() {
       if (res.autostartSupported) {
         void invoke<boolean>('autostart_get').then(setAutostart).catch(() => {})
       }
-      void invoke<CalendarStatus>('calendar_status', { days: prefs.calendarDays }).then(setCalStatus).catch(() => {})
     }).catch(() => {})
 
     const unlistenTab = listen<string>('settings-tab', ({ payload }) => {
@@ -121,10 +119,21 @@ export function SettingsWindow() {
         setTab(payload)
       }
     })
+    const unlistenPrefs = listen<Preferences>('omni:prefs-changed', ({ payload }) => {
+      setPrefs(readPreferences(parsePreferences(JSON.stringify(payload))))
+    })
     return () => {
-      void unlistenTab.then(fn => fn()).catch(() => {})
+      for (const subscription of [unlistenTab, unlistenPrefs]) void subscription.then(stop => stop()).catch(() => {})
     }
-  }, [prefs.calendarDays])
+  }, [])
+
+  useEffect(() => {
+    function onStorage(event: StorageEvent) {
+      if (event.key === SETTINGS_KEY) setPrefs(readPreferences(parsePreferences(event.newValue)))
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [])
 
   // Auto-load prompt when user arrives at Updates tab
   useEffect(() => {
@@ -166,15 +175,6 @@ export function SettingsWindow() {
     }
   }
 
-  async function requestCalendar() {
-    if (!native) return
-    try {
-      await invoke('calendar_request_access')
-      const res = await invoke<CalendarStatus>('calendar_status', { days: prefs.calendarDays })
-      setCalStatus(res)
-    } catch { /* ignore */ }
-  }
-
   async function confirmDownloadUpdate() {
     if (!pendingUpdate) return
     setUpdateState('downloading')
@@ -211,14 +211,6 @@ export function SettingsWindow() {
     setPendingUpdate(null)
     setUpdateState('idle')
     setUpdateMsg('已跳过当前更新提醒，蓝色提示点已清除。')
-  }
-
-  function addCity() {
-    const trimmed = cityInput.trim()
-    if (!trimmed) return
-    const nextCities = prefs.weatherCities.includes(trimmed) ? prefs.weatherCities : [...prefs.weatherCities, trimmed]
-    commitPrefs({ ...prefs, weatherCities: nextCities, weatherCity: trimmed })
-    setCityInput('')
   }
 
   const activePreview = visibleCardIds(prefs)
@@ -365,39 +357,7 @@ export function SettingsWindow() {
         </header>
 
         <div className="settings-card">
-          <div className="field-row">
-            <div>
-              <strong>添加关注城市</strong>
-              <p>可在灵动岛天气页顶部随时切换多座城市</p>
-            </div>
-            <div className="inline-input-group">
-              <input type="text" placeholder="输入城市（如 北京、Shanghai）"
-                value={cityInput} onChange={e => setCityInput(e.target.value)}
-                onKeyDown={e => { if (e.key === 'Enter') addCity() }} />
-              <button className="pill-btn small primary" onClick={addCity}>添加</button>
-            </div>
-          </div>
-
-          <div className="field-row">
-            <div>
-              <strong>已保存城市</strong>
-              <p>点击选择当前展示城市，或移除不再关注的城市</p>
-            </div>
-            <div className="city-chips compact">
-              {prefs.weatherCities.map(c => {
-                const label = c === '' ? '自动定位' : c
-                const selected = c === prefs.weatherCity
-                return <div className={`city-pill ${selected ? 'active' : ''}`} key={c || '__auto__'}>
-                  <button onClick={() => commitPrefs({ ...prefs, weatherCity: c })}>{label}</button>
-                  {c !== '' && <button className="city-del" onClick={() => {
-                    const nextList = prefs.weatherCities.filter(x => x !== c)
-                    const nextActive = prefs.weatherCity === c ? '' : prefs.weatherCity
-                    commitPrefs({ ...prefs, weatherCities: nextList.length ? nextList : [''], weatherCity: nextActive })
-                  }}>×</button>}
-                </div>
-              })}
-            </div>
-          </div>
+          <WeatherCityManager prefs={prefs} onChange={action => commitPrefs(changeWeatherCity(readPreferences(prefs), action))} />
 
           <div className="field-row">
             <div>
@@ -415,15 +375,15 @@ export function SettingsWindow() {
           <div className="field-row">
             <div>
               <strong>{info.calendarNativeSync ? 'macOS 系统日历双向同步' : '本地月历与日程存储'}</strong>
-              <p>{info.calendarNativeSync
-                ? `当前权限：${calStatus?.permission === 'authorized' ? '已授权读写 Mac 日历' : calStatus?.permission ?? '未检测'}`
-                : '当前系统使用本地 JSON 持久化日程，可在月历页面随时增删改。'}</p>
+              {!info.calendarNativeSync && <p>当前系统使用本地 JSON 持久化日程。</p>}
             </div>
             {info.calendarNativeSync ? (calStatus?.permission === 'authorized'
-              ? <span className="status-pill ok">已同步 {calStatus.calendars.length} 个日历</span>
-              : <button className="pill-btn small primary" onClick={() => void requestCalendar()}>授权访问日历</button>)
+              ? <span className="status-pill ok">已授权 · {calStatus.calendarCount} 个日历</span>
+              : null)
               : <span className="status-pill ok">本地存储已就绪</span>}
           </div>
+          {info.calendarNativeSync && calStatus?.permission !== 'authorized' &&
+            <div className="field-row"><CalendarAccess calendar={calendar} /></div>}
         </div>
       </section>}
 

@@ -28,11 +28,11 @@ pub struct CalendarActionResult {
 mod imp {
     use super::*;
     use std::ffi::{CStr, CString};
-    use std::os::raw::{c_char, c_int};
+    use std::os::raw::c_char;
 
     extern "C" {
         fn omni_cal_free_str(ptr: *mut c_char);
-        fn omni_cal_status_json(days: c_int) -> *mut c_char;
+        fn omni_cal_status_json(start_ms: f64, end_ms: f64) -> *mut c_char;
         fn omni_cal_request_access_json() -> *mut c_char;
         fn omni_cal_upsert_event_json(payload_json: *const c_char) -> *mut c_char;
         fn omni_cal_delete_event_json(event_id: *const c_char) -> *mut c_char;
@@ -47,11 +47,18 @@ mod imp {
         serde_json::from_str(&text).map_err(|e| format!("解析 macOS 日历数据失败: {e}"))
     }
 
-    pub fn status(_app: &AppHandle, days: u32) -> Result<serde_json::Value, String> {
-        let mut val = unsafe { take_json(omni_cal_status_json(days as c_int)) }?;
+    pub fn status(_app: &AppHandle, range: Option<(f64, f64)>) -> Result<serde_json::Value, String> {
+        let (start, end) = range.unwrap_or((0.0, 0.0));
+        let mut val = unsafe { take_json(omni_cal_status_json(start, end)) }?;
         if let Some(obj) = val.as_object_mut() {
             obj.insert("nativeSync".into(), serde_json::Value::Bool(true));
         }
+        crate::interaction::trace(format_args!(
+            "calendar permission={} calendars={} events={}",
+            val["permission"].as_str().unwrap_or("unknown"),
+            val["calendarCount"].as_u64().unwrap_or(0),
+            val["events"].as_array().map_or(0, Vec::len),
+        ));
         Ok(val)
     }
 
@@ -125,12 +132,13 @@ mod imp {
         fs::write(path, json).map_err(|e| e.to_string())
     }
 
-    pub fn status(app: &AppHandle, _days: u32) -> Result<serde_json::Value, String> {
+    pub fn status(app: &AppHandle, _range: Option<(f64, f64)>) -> Result<serde_json::Value, String> {
         let mut events = load_events(app);
         events.sort_by(|a, b| a.start_ms.partial_cmp(&b.start_ms).unwrap_or(std::cmp::Ordering::Equal));
         Ok(serde_json::json!({
             "available": true,
             "nativeSync": false,
+            "calendarCount": 1,
             "permission": "authorized",
             "calendars": [{
                 "id": "local",
@@ -217,11 +225,38 @@ pub fn calendar_available() -> bool {
 }
 
 #[tauri::command]
-pub async fn calendar_status(app: AppHandle, days: Option<u32>) -> Result<serde_json::Value, String> {
-    let d = days.unwrap_or(45).clamp(1, 90);
-    tauri::async_runtime::spawn_blocking(move || imp::status(&app, d))
+pub async fn calendar_status(
+    app: AppHandle,
+    start_ms: Option<f64>,
+    end_ms: Option<f64>,
+) -> Result<serde_json::Value, String> {
+    let range = match (start_ms, end_ms) {
+        (None, None) => None,
+        (Some(start), Some(end))
+            if start.is_finite() && end.is_finite() && end > start
+                && end - start <= 45.0 * 86_400_000.0 =>
+        {
+            Some((start, end))
+        }
+        _ => return Err("日历查询时间范围无效".into()),
+    };
+    tauri::async_runtime::spawn_blocking(move || imp::status(&app, range))
         .await
         .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn calendar_open_settings() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("/usr/bin/open")
+            .arg("x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars")
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+    #[cfg(not(target_os = "macos"))]
+    Err("当前系统使用本地日历".into())
 }
 
 #[tauri::command]

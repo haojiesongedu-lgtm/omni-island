@@ -20,9 +20,10 @@ pub struct DailySlot {
     pub low_c: f64,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, serde::Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WeatherCityCandidate {
+    pub id: u64,
     pub name: String,
     pub region: String,
     pub latitude: f64,
@@ -92,6 +93,7 @@ struct GeoSearch {
 
 #[derive(serde::Deserialize)]
 struct GeoItem {
+    id: u64,
     name: String,
     admin1: Option<String>,
     country: Option<String>,
@@ -166,22 +168,29 @@ async fn resolve_location(client: &reqwest::Client, city: &str) -> Result<(Strin
         return Err("自动定位失败，请在天气栏添加城市".into());
     }
 
-    let resp = client
-        .get("https://geocoding-api.open-meteo.com/v1/search")
-        .query(&[("name", trimmed), ("count", "1"), ("language", "zh")])
-        .send()
-        .await
-        .map_err(|_| "无法连接地理编码服务，请检查网络".to_string())?;
-    let parsed: GeoSearch = resp.json().await.map_err(|_| "城市解析失败".to_string())?;
-    let item = parsed
-        .results
-        .and_then(|mut list| if list.is_empty() { None } else { Some(list.remove(0)) })
+    let item = search_locations(client, trimmed, "1")
+        .await?
+        .into_iter()
+        .next()
         .ok_or_else(|| format!("未找到城市「{trimmed}」"))?;
     let label = match item.admin1 {
         Some(admin) if admin != item.name && !admin.is_empty() => format!("{} · {}", item.name, admin),
         _ => item.name,
     };
     Ok((label, item.latitude, item.longitude))
+}
+
+async fn search_locations(client: &reqwest::Client, query: &str, count: &str) -> Result<Vec<GeoItem>, String> {
+    let response = client
+        .get("https://geocoding-api.open-meteo.com/v1/search")
+        .query(&[("name", query), ("count", count), ("language", "zh")])
+        .send()
+        .await
+        .map_err(|_| "无法搜索城市，请检查网络".to_string())?
+        .error_for_status()
+        .map_err(|_| "城市搜索服务暂不可用，请重试".to_string())?;
+    let data: GeoSearch = response.json().await.map_err(|_| "城市搜索解析失败".to_string())?;
+    Ok(data.results.unwrap_or_default())
 }
 
 #[tauri::command]
@@ -196,16 +205,8 @@ pub async fn weather_search_city(query: String) -> Result<Vec<WeatherCityCandida
         .build()
         .map_err(|e| e.to_string())?;
 
-    let resp = client
-        .get("https://geocoding-api.open-meteo.com/v1/search")
-        .query(&[("name", trimmed), ("count", "5"), ("language", "zh")])
-        .send()
-        .await
-        .map_err(|_| "无法搜索城市，请检查网络".to_string())?;
-    let parsed: GeoSearch = resp.json().await.map_err(|_| "城市搜索解析失败".to_string())?;
-    let list = parsed
-        .results
-        .unwrap_or_default()
+    let list = search_locations(&client, trimmed, "5")
+        .await?
         .into_iter()
         .map(|item| {
             let region = [item.admin1, item.country]
@@ -215,6 +216,7 @@ pub async fn weather_search_city(query: String) -> Result<Vec<WeatherCityCandida
                 .collect::<Vec<_>>()
                 .join(" · ");
             WeatherCityCandidate {
+                id: item.id,
                 name: item.name,
                 region,
                 latitude: item.latitude,
@@ -226,14 +228,26 @@ pub async fn weather_search_city(query: String) -> Result<Vec<WeatherCityCandida
 }
 
 #[tauri::command]
-pub async fn weather_fetch(city: Option<String>) -> Result<WeatherSnapshot, String> {
+pub async fn weather_fetch(city: Option<String>, location: Option<WeatherCityCandidate>) -> Result<WeatherSnapshot, String> {
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .user_agent("OmniIsland/0.3")
         .build()
         .map_err(|e| e.to_string())?;
 
-    let (label, lat, lon) = resolve_location(&client, city.as_deref().unwrap_or("")).await?;
+    let (label, lat, lon) = if let Some(location) = location {
+        if !(location.latitude.abs() <= 90.0 && location.longitude.abs() <= 180.0) {
+            return Err("城市坐标无效，请重新添加城市".into());
+        }
+        let label = if location.region.is_empty() {
+            location.name
+        } else {
+            format!("{} · {}", location.name, location.region)
+        };
+        (label, location.latitude, location.longitude)
+    } else {
+        resolve_location(&client, city.as_deref().unwrap_or("")).await?
+    };
 
     let forecast_req = client
         .get("https://api.open-meteo.com/v1/forecast")
@@ -362,6 +376,27 @@ pub async fn weather_fetch(city: Option<String>) -> Result<WeatherSnapshot, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "uses public Open-Meteo services"]
+    fn public_cities_resolve_and_load_forecasts() {
+        tauri::async_runtime::block_on(async {
+            for (query, id) in [("北京", 1816670), ("Tokyo", 1850147)] {
+                let candidates = weather_search_city(query.into()).await.expect("city search");
+                let selected = candidates
+                    .into_iter()
+                    .find(|candidate| candidate.id == id)
+                    .expect("public city candidate");
+                let forecast = weather_fetch(None, Some(selected)).await.expect("pinned forecast");
+                assert!(forecast.temp_c.is_finite());
+                assert!(!forecast.daily.is_empty());
+            }
+            assert!(weather_search_city("zzqnotacityqzz".into())
+                .await
+                .expect("empty city search")
+                .is_empty());
+        });
+    }
 
     #[test]
     fn weather_code_descriptions_are_human_readable() {

@@ -1,91 +1,17 @@
-import { invoke } from '@tauri-apps/api/core'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
+import { CalendarAccess } from '../CalendarAccess'
+import { useCalendar } from '../calendar'
+import { buildMonthGrid, dateKey, eventOnDay, localDayRange, pad } from '../calendarDates'
 import { Icon } from '../icons'
 import { message, native } from '../native'
-import type { CalendarEventItem, CalendarStatus, CalendarUpsertPayload } from '../native'
-
-function pad(n: number) {
-  return String(n).padStart(2, '0')
-}
-
-function dateKey(d: Date) {
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
-}
+import type { CalendarEventItem } from '../native'
 
 function toLocalTimeStr(ms: number) {
   const d = new Date(ms)
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
-function eventOnDay(ev: CalendarEventItem, key: string) {
-  const startKey = dateKey(new Date(ev.startMs))
-  const endKey = dateKey(new Date(Math.max(ev.startMs, ev.endMs - 1000)))
-  return key >= startKey && key <= endKey
-}
-
 const WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日']
-
-function buildMonthGrid(year: number, month: number) {
-  const first = new Date(year, month, 1)
-  const offset = (first.getDay() + 6) % 7 // Monday = 0
-  const gridStart = new Date(year, month, 1 - offset)
-  const cells: Array<{ date: Date; key: string; inMonth: boolean }> = []
-  for (let i = 0; i < 42; i++) {
-    const d = new Date(gridStart.getFullYear(), gridStart.getMonth(), gridStart.getDate() + i)
-    cells.push({ date: d, key: dateKey(d), inMonth: d.getMonth() === month })
-  }
-  return cells
-}
-
-export function useCalendar(days: number) {
-  const [status, setStatus] = useState<CalendarStatus | null>(null)
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState('')
-
-  const refresh = useCallback(async () => {
-    if (!native) return
-    setLoading(true)
-    setError('')
-    try {
-      const res = await invoke<CalendarStatus>('calendar_status', { days })
-      setStatus(res)
-    } catch (err) {
-      setError(message(err))
-    } finally {
-      setLoading(false)
-    }
-  }, [days])
-
-  useEffect(() => {
-    void refresh()
-    const timer = window.setInterval(() => void refresh(), 60 * 1000)
-    return () => window.clearInterval(timer)
-  }, [refresh])
-
-  async function requestAccess() {
-    setError('')
-    try {
-      await invoke('calendar_request_access')
-      await refresh()
-    } catch (err) {
-      setError(message(err))
-    }
-  }
-
-  async function saveEvent(payload: CalendarUpsertPayload) {
-    const res = await invoke<{ ok: boolean; error?: string }>('calendar_upsert_event', { payload })
-    if (!res.ok) throw new Error(res.error || '保存失败')
-    await refresh()
-  }
-
-  async function deleteEvent(id: string) {
-    const res = await invoke<{ ok: boolean; error?: string }>('calendar_delete_event', { id })
-    if (!res.ok) throw new Error(res.error || '删除失败')
-    await refresh()
-  }
-
-  return { status, loading, error, refresh, requestAccess, saveEvent, deleteEvent }
-}
 
 interface DraftState {
   id?: string
@@ -98,13 +24,12 @@ interface DraftState {
   location: string
 }
 
-export function CalendarCard({ calendar, notify, onEditingChange }: {
-  calendar: ReturnType<typeof useCalendar>
+export function CalendarCard({ active, notify, onEditingChange }: {
+  active: boolean
   notify: (msg: string) => void
   onEditingChange?: (editing: boolean) => void
 }) {
-  const { status, loading, error, refresh, requestAccess, saveEvent, deleteEvent } = calendar
-  const today = useMemo(() => new Date(), [])
+  const today = new Date()
   const todayKey = dateKey(today)
 
   const [cursorMonth, setCursorMonth] = useState(() => ({ year: today.getFullYear(), month: today.getMonth() }))
@@ -112,26 +37,27 @@ export function CalendarCard({ calendar, notify, onEditingChange }: {
   const [draft, setDraft] = useState<DraftState | null>(null)
   const [saving, setSaving] = useState(false)
 
+  const { cells, range } = useMemo(() => buildMonthGrid(cursorMonth.year, cursorMonth.month), [cursorMonth])
+  const calendar = useCalendar(range, active)
+  const { status, loading, refresh, saveEvent, deleteEvent } = calendar
+  const canEdit = !native || status?.permission === 'authorized'
+  const editing = active && canEdit && draft !== null
   useEffect(() => {
-    onEditingChange?.(draft !== null)
-  }, [draft, onEditingChange])
+    onEditingChange?.(editing)
+    return () => onEditingChange?.(false)
+  }, [editing, onEditingChange])
+  const permission = status?.permission
+  useEffect(() => {
+    if (permission && permission !== 'authorized') setDraft(null)
+  }, [permission])
 
-  const cells = useMemo(() => buildMonthGrid(cursorMonth.year, cursorMonth.month), [cursorMonth])
   const events = status?.events ?? []
-  const dayEvents = useMemo(() => events.filter(ev => eventOnDay(ev, selectedDay)), [events, selectedDay])
+  const dayEvents = events.filter(ev => eventOnDay(ev, selectedDay))
 
-  if (status && status.permission !== 'authorized') {
-    const denied = status.permission === 'denied' || status.permission === 'restricted'
+  if (native && !canEdit) {
     return <div className="module-empty">
       <Icon name="calendar" size={26} />
-      <div>
-        <strong>{denied ? 'macOS 日历访问被拒绝' : '同步 macOS 系统日历'}</strong>
-        <p>{error || (denied ? '请在「系统设置 → 隐私与安全性 → 日历」中允许 OmniIsland。' : '授权后可直接显示月历与日程，并双向同步编辑 Mac「日历」。')}</p>
-      </div>
-      <div className="module-empty-actions">
-        {!denied && <button className="pill-btn small primary" onClick={() => void requestAccess()}>授权日历访问</button>}
-        <button className="pill-btn small" onClick={() => void refresh()}>刷新状态</button>
-      </div>
+      <CalendarAccess calendar={calendar} />
     </div>
   }
 
@@ -139,10 +65,10 @@ export function CalendarCard({ calendar, notify, onEditingChange }: {
   const defaultCalId = (writableCalendars.find(c => c.isDefault) ?? writableCalendars[0])?.id ?? ''
 
   function stepMonth(delta: number) {
-    setCursorMonth(prev => {
-      const next = new Date(prev.year, prev.month + delta, 1)
-      return { year: next.getFullYear(), month: next.getMonth() }
-    })
+    const next = new Date(cursorMonth.year, cursorMonth.month + delta, 1)
+    setCursorMonth({ year: next.getFullYear(), month: next.getMonth() })
+    setSelectedDay(dateKey(next))
+    setDraft(null)
   }
 
   function openNew() {
@@ -181,11 +107,12 @@ export function CalendarCard({ calendar, notify, onEditingChange }: {
       notify('请输入日程标题')
       return
     }
+    const allDayRange = localDayRange(new Date(`${draft.date}T12:00:00`))
     const startMs = draft.allDay
-      ? new Date(`${draft.date}T00:00:00`).getTime()
+      ? allDayRange.startMs
       : new Date(`${draft.date}T${draft.startTime}:00`).getTime()
     let endMs = draft.allDay
-      ? new Date(`${draft.date}T23:59:59`).getTime()
+      ? allDayRange.endMs
       : new Date(`${draft.date}T${draft.endTime}:00`).getTime()
     if (!Number.isFinite(startMs)) {
       notify('日期时间格式无效')
@@ -240,6 +167,7 @@ export function CalendarCard({ calendar, notify, onEditingChange }: {
           <button className="month-btn" title="回到今天" onClick={() => {
             setCursorMonth({ year: today.getFullYear(), month: today.getMonth() })
             setSelectedDay(todayKey)
+            setDraft(null)
           }}>今</button>
           <button className="month-btn" title="上个月" onClick={() => stepMonth(-1)}>‹</button>
           <button className="month-btn" title="下个月" onClick={() => stepMonth(1)}>›</button>

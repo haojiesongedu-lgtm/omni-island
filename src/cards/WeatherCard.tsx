@@ -1,5 +1,9 @@
 import { invoke } from '@tauri-apps/api/core'
 import { useCallback, useEffect, useState } from 'react'
+import { WeatherCityManager } from '../WeatherCityManager'
+import type { Preferences } from '../interaction'
+import { latestRequest } from '../weatherCities'
+import type { CityAction } from '../weatherCities'
 import { Icon } from '../icons'
 import { message, native } from '../native'
 import type { WeatherCityCandidate, WeatherSnapshot } from '../native'
@@ -16,117 +20,62 @@ function formatDayLabel(iso: string, idx: number) {
   return `${Number(m)}/${Number(d)}`
 }
 
-export function useWeather(city: string) {
-  const [data, setData] = useState<WeatherSnapshot | null>(null)
+export function useWeather(city: string, location: WeatherCityCandidate | undefined, enabled: boolean) {
+  const { id, name, region, latitude, longitude } = location ?? {}
+  const [snapshot, setSnapshot] = useState<{ city: string; data: WeatherSnapshot }>()
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
+  const [requests] = useState(latestRequest)
 
   const refresh = useCallback(async () => {
-    if (!native) return
+    if (!native || !enabled) return
+    const current = requests.begin()
     setLoading(true)
     setError('')
     try {
-      const res = await invoke<WeatherSnapshot>('weather_fetch', { city: city.trim() || null })
-      setData(res)
+      const pinned = id === undefined ? undefined : { id, name, region, latitude, longitude }
+      const data = await invoke<WeatherSnapshot>('weather_fetch', { city: city.trim() || null, location: pinned })
+      if (current()) setSnapshot({ city, data })
     } catch (err) {
-      setError(message(err))
+      if (current()) setError(message(err))
     } finally {
-      setLoading(false)
+      if (current()) setLoading(false)
     }
-  }, [city])
+  }, [city, enabled, id, name, region, latitude, longitude, requests])
 
   useEffect(() => {
+    if (!enabled) return
     void refresh()
     const timer = window.setInterval(() => void refresh(), 20 * 60 * 1000)
-    return () => window.clearInterval(timer)
-  }, [refresh])
+    return () => {
+      requests.invalidate()
+      window.clearInterval(timer)
+    }
+  }, [enabled, refresh, requests])
 
+  const data = snapshot?.city === city ? snapshot.data : null
   return { data, loading, error, refresh }
 }
 
 export function WeatherCard({
   weather,
-  unit,
-  activeCity,
-  cities,
-  onSelectCity,
-  onAddCity,
-  onRemoveCity,
-  onBusyChange,
+  prefs,
+  cityPicker,
+  onPickerChange,
+  onCityChange,
 }: {
   weather: ReturnType<typeof useWeather>
-  unit: 'C' | 'F'
-  activeCity: string
-  cities: string[]
-  onSelectCity: (city: string) => void
-  onAddCity: (city: string) => void
-  onRemoveCity: (city: string) => void
-  onBusyChange?: (busy: boolean) => void
+  prefs: Preferences
+  cityPicker: boolean
+  onPickerChange: (active: boolean) => void
+  onCityChange: (action: CityAction) => void
 }) {
   const { data, loading, error, refresh } = weather
+  const { weatherUnit: unit } = prefs
   const [subTab, setSubTab] = useState<'hourly' | 'daily' | 'details'>('hourly')
-  const [cityPicker, setCityPicker] = useState(false)
-  const [search, setSearch] = useState('')
-  const [results, setResults] = useState<WeatherCityCandidate[]>([])
-  const [searching, setSearching] = useState(false)
-
-  useEffect(() => {
-    onBusyChange?.(cityPicker)
-  }, [cityPicker, onBusyChange])
-
-  async function runSearch() {
-    const q = search.trim()
-    if (!q || !native) return
-    setSearching(true)
-    try {
-      const list = await invoke<WeatherCityCandidate[]>('weather_search_city', { query: q })
-      setResults(list)
-    } catch {
-      setResults([])
-    } finally {
-      setSearching(false)
-    }
-  }
-
-  function pickNewCity(name: string) {
-    onAddCity(name)
-    onSelectCity(name)
-    setSearch('')
-    setResults([])
-    setCityPicker(false)
-  }
 
   if (cityPicker) {
-    return <div className="weather-city-mgr">
-      <div className="weather-mgr-head">
-        <strong>管理天气城市</strong>
-        <button className="icon-btn" onClick={() => setCityPicker(false)} title="返回"><Icon name="close" size={14} /></button>
-      </div>
-      <div className="weather-search-row">
-        <input className="island-input" placeholder="搜索城市名（如 北京、Tokyo、New York）"
-          value={search} onChange={e => setSearch(e.target.value)}
-          onKeyDown={e => { if (e.key === 'Enter') void runSearch() }} autoFocus />
-        <button className="pill-btn small primary" disabled={searching} onClick={() => void runSearch()}>
-          {searching ? '搜索中' : '搜索'}
-        </button>
-      </div>
-      {results.length > 0 ? <div className="city-chips">
-        {results.map(item => <button className="city-pill result" key={`${item.name}-${item.latitude}`}
-          onClick={() => pickNewCity(item.name)}>
-          <span>+ {item.name}</span>
-          <small>{item.region}</small>
-        </button>)}
-      </div> : <div className="city-chips">
-        {cities.map(c => {
-          const label = c === '' ? '自动定位' : c
-          const isSelected = c === activeCity
-          return <div className={`city-pill ${isSelected ? 'active' : ''}`} key={c || '__auto__'}>
-            <button onClick={() => { onSelectCity(c); setCityPicker(false) }}>{label}</button>
-            {c !== '' && <button className="city-del" title="移除城市" onClick={() => onRemoveCity(c)}>×</button>}
-          </div>
-        })}
-      </div>}
-    </div>
+    return <WeatherCityManager prefs={prefs} onChange={onCityChange} onClose={() => onPickerChange(false)} />
   }
 
   if (!data) {
@@ -140,7 +89,7 @@ export function WeatherCard({
         <button className="pill-btn small primary" disabled={loading} onClick={() => void refresh()}>
           {loading ? '刷新中' : '重新获取'}
         </button>
-        <button className="pill-btn small" onClick={() => setCityPicker(true)}>添加城市</button>
+        <button className="pill-btn small" data-weather-picker-trigger onClick={() => onPickerChange(true)}>添加城市</button>
       </div>
     </div>
   }
@@ -165,7 +114,7 @@ export function WeatherCard({
     {/* Left Column: Current Condition & Metrics */}
     <div className="weather-left">
       <div className="weather-left-head">
-        <button className="city-switch-btn" onClick={() => setCityPicker(true)} title="切换或添加城市">
+        <button className="city-switch-btn" data-weather-picker-trigger onClick={() => onPickerChange(true)} title="切换或添加城市" aria-label="切换或添加城市">
           <span>{data.city}</span>
           <Icon name="down" size={12} />
         </button>
@@ -182,7 +131,7 @@ export function WeatherCard({
         </div>
       </div>
 
-      <p className="weather-precip-note">{data.precipHint}</p>
+      <p className="weather-precip-note" role={error ? "status" : undefined}>{error || data.precipHint}</p>
 
       <div className="weather-metrics-4">
         <div><small>体感</small><strong>{formatTemp(data.feelsLikeC, unit)}</strong></div>

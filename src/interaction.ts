@@ -1,3 +1,6 @@
+import type { WeatherCityCandidate } from './native'
+import { normalizeWeatherCities } from './weatherCities'
+
 export const HOVER_OPEN_MS = 150
 export const HOVER_CLOSE_MS = 260
 
@@ -37,8 +40,8 @@ export interface Preferences {
   compactDisplay: CompactDisplayId
   weatherCity: string
   weatherCities: string[]
+  weatherLocations: Record<string, WeatherCityCandidate>
   weatherUnit: 'C' | 'F'
-  calendarDays: number
 }
 
 export const initialPreferences: Preferences = {
@@ -62,8 +65,8 @@ export const initialPreferences: Preferences = {
   compactDisplay: 'media',
   weatherCity: '',
   weatherCities: [''],
+  weatherLocations: {},
   weatherUnit: 'C',
-  calendarDays: 45,
 }
 
 export const SETTINGS_KEY = 'omni-island.preferences'
@@ -99,25 +102,6 @@ function normalizeEnabled(input: unknown): Record<IslandCardId, boolean> {
   return base
 }
 
-function normalizeCities(input: unknown, activeCity: string): string[] {
-  const seen = new Set<string>([''])
-  const out: string[] = ['']
-  if (Array.isArray(input)) {
-    for (const item of input) {
-      if (typeof item === 'string') {
-        const trimmed = item.trim().slice(0, 80)
-        if (!seen.has(trimmed)) {
-          seen.add(trimmed)
-          out.push(trimmed)
-        }
-      }
-    }
-  }
-  const activeTrimmed = activeCity.trim().slice(0, 80)
-  if (!seen.has(activeTrimmed)) out.push(activeTrimmed)
-  return out.slice(0, 12)
-}
-
 export function parsePreferences(raw: string | null): Preferences {
   if (!raw) return initialPreferences
   try {
@@ -126,10 +110,6 @@ export function parsePreferences(raw: string | null): Preferences {
     const companion = value.homeCompanion
     const compact = value.compactDisplay
     const theme = value.theme === 'dark' || value.theme === 'light' ? value.theme : 'system'
-    const days = typeof value.calendarDays === 'number' && Number.isFinite(value.calendarDays)
-      ? Math.max(1, Math.min(90, Math.round(value.calendarDays)))
-      : initialPreferences.calendarDays
-    const weatherCity = typeof value.weatherCity === 'string' ? value.weatherCity.trim().slice(0, 80) : ''
 
     return {
       theme,
@@ -147,13 +127,20 @@ export function parsePreferences(raw: string | null): Preferences {
       compactDisplay: compact === 'weather' || compact === 'agents' || compact === 'media'
         ? compact
         : initialPreferences.compactDisplay,
-      weatherCity,
-      weatherCities: normalizeCities(value.weatherCities, weatherCity),
+      ...normalizeWeatherCities(value),
       weatherUnit: value.weatherUnit === 'F' ? 'F' : 'C',
-      calendarDays: days,
     }
   } catch {
     return initialPreferences
+  }
+}
+
+export function readPreferences(fallback = initialPreferences): Preferences {
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY)
+    return raw ? parsePreferences(raw) : fallback
+  } catch {
+    return fallback
   }
 }
 

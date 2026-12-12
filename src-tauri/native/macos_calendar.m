@@ -1,7 +1,12 @@
 #import <EventKit/EventKit.h>
 #import <Foundation/Foundation.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
+
+#if __MAC_OS_X_VERSION_MAX_ALLOWED < 140000
+#error "The Calendar bridge requires the macOS 14 SDK or later to distinguish full and write-only access."
+#endif
 
 static char *dup_nsstring(NSString *str) {
     if (!str) return NULL;
@@ -20,12 +25,33 @@ static char *json_to_cstr(id obj) {
     return dup_nsstring(str);
 }
 
-static EKEventStore *shared_store(void) {
-    static EKEventStore *store = nil;
+// All store access and request bookkeeping run on this queue. The callback
+// returns to the queue before releasing any waiting Webview commands.
+static dispatch_queue_t calendar_queue(void) {
+    static dispatch_queue_t queue;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        store = [[EKEventStore alloc] init];
+        queue = dispatch_queue_create("com.omniisland.desktop.calendar", DISPATCH_QUEUE_SERIAL);
     });
+    return queue;
+}
+
+static EKEventStore *store;
+static NSInteger last_auth = -1;
+static dispatch_group_t pending_request;
+static NSMutableDictionary *request_result;
+
+static EKAuthorizationStatus authorization(void) {
+    EKAuthorizationStatus auth = [EKEventStore authorizationStatusForEntityType:EKEntityTypeEvent];
+    if (!pending_request && last_auth != auth) {
+        store = nil;
+        last_auth = auth;
+    }
+    return auth;
+}
+
+static EKEventStore *shared_store(void) {
+    if (!store) store = [[EKEventStore alloc] init];
     return store;
 }
 
@@ -37,17 +63,13 @@ static const char *auth_status_str(EKAuthorizationStatus status) {
             return "restricted";
         case EKAuthorizationStatusDenied:
             return "denied";
-#if defined(__MAC_14_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 140000
+        // The SDK aliases the legacy Authorized value to FullAccess.
         case EKAuthorizationStatusFullAccess:
             return "authorized";
         case EKAuthorizationStatusWriteOnly:
             return "write_only";
-#else
-        case EKAuthorizationStatusAuthorized:
-            return "authorized";
-#endif
         default:
-            return "denied";
+            return "unsupported";
     }
 }
 
@@ -72,103 +94,134 @@ void omni_cal_free_str(char *ptr) {
     if (ptr) free(ptr);
 }
 
-char *omni_cal_status_json(int days) {
+static BOOL can_read(EKAuthorizationStatus auth) {
+    return strcmp(auth_status_str(auth), "authorized") == 0;
+}
+
+static char *status_json(double start_ms, double end_ms) {
     @autoreleasepool {
-        EKAuthorizationStatus auth = [EKEventStore authorizationStatusForEntityType:EKEntityTypeEvent];
-        const char *authStr = auth_status_str(auth);
-        BOOL authorized = (strcmp(authStr, "authorized") == 0);
+        EKAuthorizationStatus auth = authorization();
         NSMutableArray *calList = [NSMutableArray array];
         NSMutableArray *eventList = [NSMutableArray array];
-
-        if (authorized) {
-            EKEventStore *store = shared_store();
-            [store refreshSourcesIfNecessary];
-            NSArray<EKCalendar *> *cals = [store calendarsForEntityType:EKEntityTypeEvent];
-            EKCalendar *defaultCal = [store defaultCalendarForNewEvents];
-            for (EKCalendar *cal in cals) {
-                [calList addObject:@{
-                    @"id": cal.calendarIdentifier ?: @"",
-                    @"title": cal.title ?: @"",
-                    @"writable": @(cal.allowsContentModifications),
-                    @"isDefault": @(defaultCal && [cal.calendarIdentifier isEqualToString:defaultCal.calendarIdentifier]),
-                    @"color": hex_from_cgcolor(cal.CGColor)
-                }];
+        NSUInteger count = 0;
+        BOOL hasRange = isfinite(start_ms) && isfinite(end_ms) && end_ms > start_ms;
+        if (!pending_request && can_read(auth)) {
+            EKEventStore *eventStore = shared_store();
+            [eventStore refreshSourcesIfNecessary];
+            NSArray<EKCalendar *> *cals = [eventStore calendarsForEntityType:EKEntityTypeEvent];
+            count = cals.count;
+            if (hasRange) {
+                EKCalendar *defaultCal = [eventStore defaultCalendarForNewEvents];
+                for (EKCalendar *cal in cals) {
+                    [calList addObject:@{
+                        @"id": cal.calendarIdentifier ?: @"",
+                        @"title": cal.title ?: @"",
+                        @"writable": @(cal.allowsContentModifications),
+                        @"isDefault": @(defaultCal && [cal.calendarIdentifier isEqualToString:defaultCal.calendarIdentifier]),
+                        @"color": hex_from_cgcolor(cal.CGColor)
+                    }];
+                }
+                NSDate *start = [NSDate dateWithTimeIntervalSince1970:start_ms / 1000.0];
+                NSDate *end = [NSDate dateWithTimeIntervalSince1970:end_ms / 1000.0];
+                NSPredicate *pred = [eventStore predicateForEventsWithStartDate:start endDate:end calendars:nil];
+                NSArray<EKEvent *> *events = [[eventStore eventsMatchingPredicate:pred] sortedArrayUsingSelector:@selector(compareStartDateWithEvent:)];
+                for (EKEvent *ev in events) {
+                    if ([ev.startDate compare:end] != NSOrderedAscending ||
+                        ([ev.startDate compare:start] == NSOrderedAscending &&
+                         [ev.endDate compare:start] != NSOrderedDescending)) continue;
+                    [eventList addObject:@{
+                        @"id": ev.eventIdentifier ?: @"",
+                        @"title": ev.title ?: @"(无标题)",
+                        @"notes": ev.notes ?: @"",
+                        @"location": ev.location ?: @"",
+                        @"calendarId": ev.calendar.calendarIdentifier ?: @"",
+                        @"calendarTitle": ev.calendar.title ?: @"",
+                        @"calendarColor": hex_from_cgcolor(ev.calendar.CGColor),
+                        @"writable": @(ev.calendar.allowsContentModifications),
+                        @"allDay": @(ev.allDay),
+                        @"startMs": @((long long)([ev.startDate timeIntervalSince1970] * 1000.0)),
+                        @"endMs": @((long long)([ev.endDate timeIntervalSince1970] * 1000.0)),
+                    }];
+                }
             }
-
-            int clampedDays = days < 1 ? 1 : (days > 90 ? 90 : days);
-            NSCalendar *gregorian = [NSCalendar currentCalendar];
-            NSDate *todayStart = [gregorian startOfDayForDate:[NSDate date]];
-            NSDate *start = [gregorian dateByAddingUnit:NSCalendarUnitDay value:-14 toDate:todayStart options:0];
-            NSDate *end = [gregorian dateByAddingUnit:NSCalendarUnitDay value:clampedDays toDate:todayStart options:0];
-            NSPredicate *pred = [store predicateForEventsWithStartDate:start endDate:end calendars:nil];
-            NSArray<EKEvent *> *events = [[store eventsMatchingPredicate:pred] sortedArrayUsingSelector:@selector(compareStartDateWithEvent:)];
-            for (EKEvent *ev in events) {
-                [eventList addObject:@{
-                    @"id": ev.eventIdentifier ?: @"",
-                    @"title": ev.title ?: @"(无标题)",
-                    @"notes": ev.notes ?: @"",
-                    @"location": ev.location ?: @"",
-                    @"calendarId": ev.calendar.calendarIdentifier ?: @"",
-                    @"calendarTitle": ev.calendar.title ?: @"",
-                    @"calendarColor": hex_from_cgcolor(ev.calendar.CGColor),
-                    @"writable": @(ev.calendar.allowsContentModifications),
-                    @"allDay": @(ev.allDay),
-                    @"startMs": @((long long)([ev.startDate timeIntervalSince1970] * 1000.0)),
-                    @"endMs": @((long long)([ev.endDate timeIntervalSince1970] * 1000.0)),
-                }];
-            }
+        }
+        EKAuthorizationStatus latest = authorization();
+        if (latest != auth) {
+            [calList removeAllObjects];
+            [eventList removeAllObjects];
+            count = 0;
         }
 
         return json_to_cstr(@{
             @"available": @YES,
-            @"permission": [NSString stringWithUTF8String:authStr],
+            @"permission": [NSString stringWithUTF8String:auth_status_str(latest)],
+            @"calendarCount": @(count),
             @"calendars": calList,
             @"events": eventList
         });
     }
 }
 
+char *omni_cal_status_json(double start_ms, double end_ms) {
+    __block char *json;
+    dispatch_sync(calendar_queue(), ^{ json = status_json(start_ms, end_ms); });
+    return json;
+}
+
 char *omni_cal_request_access_json(void) {
     @autoreleasepool {
-        EKEventStore *store = shared_store();
-        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
-        __block BOOL ok = NO;
-        __block NSString *errMsg = nil;
+        __block dispatch_group_t group;
+        __block NSDictionary *result;
+        dispatch_sync(calendar_queue(), ^{
+            if (pending_request) {
+                group = pending_request;
+                result = request_result;
+                return;
+            }
+            EKAuthorizationStatus auth = authorization();
+            if (auth != EKAuthorizationStatusNotDetermined &&
+                strcmp(auth_status_str(auth), "write_only") != 0) {
+                result = @{@"granted": @(can_read(auth)), @"error": [NSNull null]};
+                return;
+            }
 
-#if defined(__MAC_14_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 140000
-        if (@available(macOS 14.0, *)) {
-            [store requestFullAccessToEventsWithCompletion:^(BOOL granted, NSError * _Nullable error) {
-                ok = granted;
-                if (error) errMsg = [error localizedDescription];
-                dispatch_semaphore_signal(sem);
-            }];
-        } else {
+            pending_request = dispatch_group_create();
+            dispatch_group_enter(pending_request);
+            request_result = [NSMutableDictionary dictionary];
+            group = pending_request;
+            result = request_result;
+            EKEventStore *eventStore = shared_store();
+            void (^completion)(BOOL, NSError *) = ^(__unused BOOL granted, NSError *error) {
+                dispatch_async(calendar_queue(), ^{
+                    dispatch_group_t finished = pending_request;
+                    pending_request = nil;
+                    // Discard the store used before the consent decision.
+                    store = nil;
+                    EKAuthorizationStatus updated = authorization();
+                    request_result[@"granted"] = @(can_read(updated));
+                    request_result[@"error"] = can_read(updated) || !error
+                        ? [NSNull null] : error.localizedDescription;
+                    request_result = nil;
+                    dispatch_group_leave(finished);
+                });
+            };
+            if (@available(macOS 14.0, *)) {
+                [eventStore requestFullAccessToEventsWithCompletion:completion];
+            } else {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
-            [store requestAccessToEntityType:EKEntityTypeEvent completion:^(BOOL granted, NSError * _Nullable error) {
-                ok = granted;
-                if (error) errMsg = [error localizedDescription];
-                dispatch_semaphore_signal(sem);
-            }];
+                [eventStore requestAccessToEntityType:EKEntityTypeEvent completion:completion];
 #pragma clang diagnostic pop
-        }
-#else
-        [store requestAccessToEntityType:EKEntityTypeEvent completion:^(BOOL granted, NSError * _Nullable error) {
-            ok = granted;
-            if (error) errMsg = [error localizedDescription];
-            dispatch_semaphore_signal(sem);
-        }];
-#endif
-
-        dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 60LL * NSEC_PER_SEC));
-        return json_to_cstr(@{
-            @"granted": @(ok),
-            @"error": errMsg ?: [NSNull null]
+            }
         });
+
+        // Never wait on the store queue or AppKit's main thread.
+        if (group) dispatch_group_wait(group, DISPATCH_TIME_FOREVER);
+        return json_to_cstr(result);
     }
 }
 
-char *omni_cal_upsert_event_json(const char *payload_json) {
+static char *upsert_event_json(const char *payload_json) {
     @autoreleasepool {
         if (!payload_json) {
             return json_to_cstr(@{@"ok": @NO, @"error": @"Empty payload"});
@@ -180,6 +233,9 @@ char *omni_cal_upsert_event_json(const char *payload_json) {
             return json_to_cstr(@{@"ok": @NO, @"error": parseErr.localizedDescription ?: @"Invalid JSON"});
         }
 
+        if (!can_read(authorization()) || pending_request) {
+            return json_to_cstr(@{@"ok": @NO, @"error": @"需要 macOS 日历完整访问权限"});
+        }
         EKEventStore *store = shared_store();
         NSString *evId = [dict[@"id"] isKindOfClass:[NSString class]] ? dict[@"id"] : nil;
         EKEvent *ev = nil;
@@ -242,10 +298,13 @@ char *omni_cal_upsert_event_json(const char *payload_json) {
     }
 }
 
-char *omni_cal_delete_event_json(const char *event_id) {
+static char *delete_event_json(const char *event_id) {
     @autoreleasepool {
         if (!event_id || strlen(event_id) == 0) {
             return json_to_cstr(@{@"ok": @NO, @"error": @"缺少日程 ID"});
+        }
+        if (!can_read(authorization()) || pending_request) {
+            return json_to_cstr(@{@"ok": @NO, @"error": @"需要 macOS 日历完整访问权限"});
         }
         EKEventStore *store = shared_store();
         NSString *nsId = [NSString stringWithUTF8String:event_id];
@@ -260,4 +319,16 @@ char *omni_cal_delete_event_json(const char *event_id) {
         }
         return json_to_cstr(@{@"ok": @YES});
     }
+}
+
+char *omni_cal_upsert_event_json(const char *payload_json) {
+    __block char *json;
+    dispatch_sync(calendar_queue(), ^{ json = upsert_event_json(payload_json); });
+    return json;
+}
+
+char *omni_cal_delete_event_json(const char *event_id) {
+    __block char *json;
+    dispatch_sync(calendar_queue(), ^{ json = delete_event_json(event_id); });
+    return json;
 }

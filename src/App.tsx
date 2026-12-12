@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
-import { listen } from '@tauri-apps/api/event'
+import { emit, listen } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { check } from '@tauri-apps/plugin-updater'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
@@ -12,15 +12,17 @@ import {
   DISMISSED_UPDATE_KEY,
   hasPendingUpdateBadge,
   hoverDelay,
-  initialPreferences,
   parsePreferences,
+  readPreferences,
   resolveTheme,
   SETTINGS_KEY,
   visibleCardIds,
 } from './interaction'
 import type { IslandCardId, Preferences } from './interaction'
 import { AgentsCard, AgentsCompanion, useAgentsUsage } from './cards/AgentsCard'
-import { CalendarCard, CalendarCompanion, useCalendar } from './cards/CalendarCard'
+import { CalendarCard, CalendarCompanion } from './cards/CalendarCard'
+import { useCalendar } from './calendar'
+import { localDayRange } from './calendarDates'
 import { ClipboardCard } from './cards/ClipboardCard'
 import { Equalizer, MediaCard, useMedia } from './cards/MediaCard'
 import { ShelfCard } from './cards/ShelfCard'
@@ -29,6 +31,8 @@ import { formatTemp, useWeather, WeatherCard, WeatherCompanion } from './cards/W
 import { message, native, syncShape } from './native'
 import type { IslandState, Mode } from './native'
 import { addPaths } from './shelf'
+import { changeWeatherCity } from './weatherCities'
+import type { CityAction } from './weatherCities'
 
 interface CardsContext {
   media: ReturnType<typeof useMedia>
@@ -44,7 +48,9 @@ interface CardsContext {
   remove: (path: string) => void
   notify: (text: string) => void
   openCard: (id: IslandCardId) => void
-  updatePrefs: (next: Preferences) => void
+  weatherPicker: boolean
+  onWeatherPickerChange: (active: boolean) => void
+  onCityChange: (action: CityAction) => void
 }
 
 const allCards = defineCards<CardsContext, IslandCardId>(
@@ -76,27 +82,16 @@ const allCards = defineCards<CardsContext, IslandCardId>(
     id: 'weather',
     title: '天气',
     icon: 'weather',
-    render: context => <WeatherCard weather={context.weather} unit={context.prefs.weatherUnit}
-      activeCity={context.prefs.weatherCity}
-      cities={context.prefs.weatherCities}
-      onSelectCity={city => context.updatePrefs({ ...context.prefs, weatherCity: city })}
-      onAddCity={city => {
-        const trimmed = city.trim()
-        if (!trimmed || context.prefs.weatherCities.includes(trimmed)) return
-        context.updatePrefs({ ...context.prefs, weatherCities: [...context.prefs.weatherCities, trimmed] })
-      }}
-      onRemoveCity={city => {
-        const nextList = context.prefs.weatherCities.filter(c => c !== city)
-        const nextActive = context.prefs.weatherCity === city ? '' : context.prefs.weatherCity
-        context.updatePrefs({ ...context.prefs, weatherCities: nextList.length ? nextList : [''], weatherCity: nextActive })
-      }}
-      onBusyChange={context.onModalBusy} />,
+    render: (context, active) => <WeatherCard weather={context.weather} prefs={context.prefs}
+      cityPicker={active && context.weatherPicker}
+      onPickerChange={context.onWeatherPickerChange}
+      onCityChange={context.onCityChange} />,
   },
   {
     id: 'calendar',
     title: '日历日程',
     icon: 'calendar',
-    render: context => <CalendarCard calendar={context.calendar}
+    render: (context, active) => <CalendarCard active={active}
       notify={context.notify} onEditingChange={context.onModalBusy} />,
   },
   {
@@ -128,11 +123,6 @@ type Presentation = 'normal' | 'maximized' | 'fullscreen'
 interface SystemHud { label: string; icon: IconName; percent: number }
 interface WindowInfo { mode: Mode; notchWidth: number | null; passthrough: boolean; foregroundDetection: boolean }
 
-function getPreferences(): Preferences {
-  try { return parsePreferences(localStorage.getItem(SETTINGS_KEY)) }
-  catch { return initialPreferences }
-}
-
 function getDismissedUpdate(): string | null {
   try { return localStorage.getItem(DISMISSED_UPDATE_KEY) }
   catch { return null }
@@ -141,13 +131,15 @@ function getDismissedUpdate(): string | null {
 export function App() {
   const [mode, setMode] = useState<Mode>('floating_window')
   const [notchWidth, setNotchWidth] = useState(0)
-  const [prefs, setPrefs] = useState(getPreferences)
+  const [prefs, setPrefs] = useState(() => readPreferences())
   const [systemDark, setSystemDark] = useState(() => window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? true)
   const [canPass, setCanPass] = useState(false)
   const [shortcut, setShortcut] = useState(false)
   const [presentation, setPresentation] = useState<Presentation>('normal')
   const [picking, setPicking] = useState(false)
-  const [modalBusy, setModalBusy] = useState(false)
+  const [calendarEditing, setCalendarEditing] = useState(false)
+  const [weatherPicker, setWeatherPicker] = useState(false)
+  const modalBusy = calendarEditing || weatherPicker
   const [ready, setReady] = useState(false)
   const [layout, setLayout] = useState<IslandState>('compact')
   const [selected, setSelected] = useState<IslandCardId>('media')
@@ -182,13 +174,15 @@ export function App() {
 
   const expanded = layout === 'expanded'
   const media = useMedia()
-  const weather = useWeather(prefs.weatherCity)
-  const calendar = useCalendar(prefs.calendarDays)
+  const weather = useWeather(prefs.weatherCity, prefs.weatherLocations[prefs.weatherCity],
+    prefs.compactDisplay === 'weather' || prefs.homeCompanion === 'weather' || (expanded && selected === 'weather'))
+  const calendar = useCalendar(localDayRange(new Date()), prefs.homeCompanion === 'calendar')
   const agents = useAgentsUsage(expanded && selected === 'agents')
 
   const updatePrefs = useCallback((next: Preferences) => {
     setPrefs(next)
     try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(next)) } catch { /* ignore */ }
+    if (native) void emit('omni:prefs-changed', next)
   }, [])
 
   // Background auto-update polling
@@ -245,7 +239,8 @@ export function App() {
     setLayout(next)
     if (next === 'compact') {
       setManual(false)
-      setModalBusy(false)
+      setCalendarEditing(false)
+      setWeatherPicker(false)
       suppressHover.current = hovered.current
       if (native) void invoke('window_release').catch(() => setInputWarning(true))
     }
@@ -314,9 +309,43 @@ export function App() {
     dwell.schedule(phase, delay)
   }, [dwell])
 
+  const onCalendarEditing = useCallback((active: boolean) => {
+    setCalendarEditing(active)
+    if (!active) return
+    setManual(true)
+    if (native) void invoke('window_engage').catch(() => setInputWarning(true))
+  }, [])
+
+  function onWeatherPickerChange(active: boolean) {
+    setWeatherPicker(active)
+    dwell.cancel()
+    if (active) {
+      if (native) void invoke('window_engage').catch(() => setInputWarning(true))
+    } else {
+      if (!manual && native) {
+        void invoke('window_release', { keepExpanded: true }).catch(() => setInputWarning(true))
+      }
+      requestAnimationFrame(() => {
+        if (!hovered.current && !latest.current.manual) handlePointer('leave')
+        if (latest.current.selected === 'weather' && document.hasFocus()) {
+          document.querySelector<HTMLElement>('#panel-weather [data-weather-picker-trigger]')?.focus()
+        }
+      })
+    }
+  }
+
+  function selectCard(id: IslandCardId) {
+    if (id !== 'weather' && weatherPicker) onWeatherPickerChange(false)
+    setSelected(id)
+  }
+
+  useEffect(() => {
+    if (weatherPicker && selected !== 'weather') onWeatherPickerChange(false)
+  }, [weatherPicker, selected])
+
   useEffect(() => {
     const onStorage = (e: StorageEvent) => {
-      if (e.key === SETTINGS_KEY) setPrefs(parsePreferences(e.newValue))
+      if (e.key === SETTINGS_KEY) setPrefs(readPreferences(parsePreferences(e.newValue)))
       if (e.key === DISMISSED_UPDATE_KEY) setDismissedUpdateVersion(e.newValue)
     }
     window.addEventListener('storage', onStorage)
@@ -328,7 +357,7 @@ export function App() {
     let gone = false
     const subscriptions = [
       listen<Preferences>('omni:prefs-changed', ({ payload }) => {
-        setPrefs(parsePreferences(JSON.stringify(payload)))
+        setPrefs(readPreferences(parsePreferences(JSON.stringify(payload))))
       }),
       listen<{ version: string | null }>('omni:update-status', ({ payload }) => {
         setAvailableUpdateVersion(payload.version)
@@ -443,7 +472,7 @@ export function App() {
 
   function expand(card = selected, keepOpen = false) {
     if (passthrough && layout === 'compact' && !keepOpen) return
-    setSelected(card)
+    selectCard(card)
     if (keepOpen) setManual(true)
     change('expanded')
     dwell.cancel()
@@ -459,11 +488,12 @@ export function App() {
 
   function openSettingsTab(tab?: string) {
     const target = tab ?? (hasUpdateBadge ? 'updates' : 'pages')
+    if (weatherPicker) change('compact')
     if (native) void invoke('open_settings', { tab: target }).catch(err => notify(message(err)))
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLElement>) {
-    if (event.key === 'Escape' && layout !== 'compact') {
+    if (event.key === 'Escape' && !event.nativeEvent.isComposing && layout !== 'compact') {
       collapse()
     }
   }
@@ -517,7 +547,7 @@ export function App() {
     event.preventDefault()
     const card = cards[(index + offset + cards.length) % cards.length]
     if (card) {
-      setSelected(card.id)
+      selectCard(card.id)
       document.getElementById(`tab-${card.id}`)?.focus()
     }
   }
@@ -537,14 +567,13 @@ export function App() {
       if (active) setManual(true)
       setPicking(active)
     },
-    onModalBusy: active => {
-      if (active) setManual(true)
-      setModalBusy(active)
-    },
+    onModalBusy: onCalendarEditing,
+    weatherPicker,
+    onWeatherPickerChange,
+    onCityChange: action => updatePrefs(changeWeatherCity(readPreferences(prefs), action)),
     openCard: id => {
-      if (cards.some(c => c.id === id)) setSelected(id)
+      if (cards.some(c => c.id === id)) selectCard(id)
     },
-    updatePrefs,
   }
 
   const codexAgent = agents.data?.agents.find(a => a.id === 'codex')
@@ -602,7 +631,7 @@ export function App() {
               role="tab" id={`tab-${card.id}`} aria-controls={`panel-${card.id}`} aria-selected={selected === card.id}
               title={card.title} aria-label={card.title}
               tabIndex={selected === card.id ? 0 : -1} onKeyDown={event => onTabKey(event, index)}
-              onClick={() => setSelected(card.id)}>
+              onClick={() => selectCard(card.id)}>
               <Icon name={card.icon} />
             </button>)}
           </div>
