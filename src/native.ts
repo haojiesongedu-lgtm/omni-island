@@ -131,6 +131,8 @@ export interface CalendarUpsertPayload {
 export interface AgentQuota {
   label: string
   usedPercent: number
+  remainingPercent: number
+  resetAtMs: number | null
   resetLabel: string | null
 }
 
@@ -138,8 +140,8 @@ export interface AgentUsage {
   id: string
   name: string
   installed: boolean
-  status: 'active' | 'idle' | 'not_found'
-  todaySessions: number
+  status: 'active' | 'idle' | 'not_found' | 'unknown'
+  todaySessions: number | null
   totalTokens: number | null
   primaryQuota: AgentQuota | null
   secondaryQuota: AgentQuota | null

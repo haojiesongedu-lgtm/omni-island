@@ -54,7 +54,7 @@ export function CalendarCard({ active, notify, onEditingChange }: {
   const events = status?.events ?? []
   const dayEvents = events.filter(ev => eventOnDay(ev, selectedDay))
 
-  if (native && !canEdit) {
+  if (native && (!canEdit || calendar.requesting)) {
     return <div className="module-empty">
       <Icon name="calendar" size={26} />
       <CalendarAccess calendar={calendar} />

@@ -22,7 +22,7 @@ export const CARD_CATALOG: Record<IslandCardId, CardMeta> = {
   shelf: { id: 'shelf', title: '文件中转架', description: '拖放暂存常用文件、一键复制路径' },
   weather: { id: 'weather', title: '实时天气', description: '多城市切换、小时曲线、降水概率与多日预报' },
   calendar: { id: 'calendar', title: '日历日程', description: '月历视图与日程管理（macOS 双向同步系统日历）' },
-  clipboard: { id: 'clipboard', title: '剪贴板历史', description: '按需开启的纯文本历史记录与一键恢复' },
+  clipboard: { id: 'clipboard', title: '剪贴板历史', description: '纯文本历史记录与一键恢复' },
   agents: { id: 'agents', title: 'Agent 用量', description: '查看本机 Codex / Claude / Gemini / Qoder 会话与额度' },
 }
 
@@ -204,40 +204,53 @@ export function createDwell(callback: (phase: 'enter' | 'leave') => void) {
 }
 
 export const WHEEL_THRESHOLD = 42
-export const WHEEL_COOLDOWN_MS = 320
 export const WHEEL_GAP_MS = 180
+const WHEEL_REVERSE_MIN = 24
+const WHEEL_REVERSE_THRESHOLD = 60
 
 export function createWheelPager(
   onStep: (delta: -1 | 1) => void,
   nowFn: () => number = () => Date.now(),
 ) {
   let accum = 0
-  let lastEventAt = 0
-  let cooldownUntil = 0
+  let lastEventAt = -Infinity
+  let latched: -1 | 1 | 0 = 0
+  let axis: 'x' | 'y' = 'y'
 
-  return function handleWheel(dx: number, dy: number): -1 | 1 | 0 {
-    const dominant = Math.abs(dy) >= Math.abs(dx) ? dy : dx
-    if (!Number.isFinite(dominant) || Math.abs(dominant) < 1) return 0
+  return function handleWheel(dx: number, dy: number, deltaMode = 0): -1 | 1 | 0 {
+    const dominantAxis = Math.abs(dy) >= Math.abs(dx) ? 'y' : 'x'
+    const dominant = dominantAxis === 'y' ? dy : dx
+    if (!Number.isFinite(dominant) || dominant === 0) return 0
+
+    // Line/page events represent discrete wheel ticks.
+    if (deltaMode !== 0) {
+      const direction = dominant > 0 ? 1 : -1
+      onStep(direction)
+      return direction
+    }
 
     const now = nowFn()
-    if (now < cooldownUntil) {
+    if (now - lastEventAt >= WHEEL_GAP_MS) {
       accum = 0
-      lastEventAt = now
-      return 0
-    }
-    if (now - lastEventAt > WHEEL_GAP_MS || (accum !== 0 && Math.sign(dominant) !== Math.sign(accum))) {
-      accum = 0
+      latched = 0
     }
     lastEventAt = now
-    accum += dominant
 
-    if (Math.abs(accum) >= WHEEL_THRESHOLD) {
-      const dir: -1 | 1 = accum > 0 ? 1 : -1
+    if (!latched && axis !== dominantAxis) accum = 0
+    if (!latched) axis = dominantAxis
+    const delta = axis === 'y' ? dy : dx
+    const direction = delta > 0 ? 1 : -1
+    if (latched && (direction === latched || Math.abs(delta) < WHEEL_REVERSE_MIN)) {
       accum = 0
-      cooldownUntil = now + WHEEL_COOLDOWN_MS
-      onStep(dir)
-      return dir
+      return 0
     }
-    return 0
+    if (accum && Math.sign(accum) !== direction) accum = 0
+    accum += delta
+
+    if (Math.abs(accum) < (latched ? WHEEL_REVERSE_THRESHOLD : WHEEL_THRESHOLD)) return 0
+    latched = direction
+    accum = 0
+    onStep(direction)
+    return direction
   }
 }

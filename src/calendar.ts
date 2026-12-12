@@ -1,10 +1,24 @@
 import { invoke } from '@tauri-apps/api/core'
 import { emit, listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import type { CalendarRange } from './calendarDates'
 import { message, native } from './native'
 import type { CalendarStatus, CalendarUpsertPayload } from './native'
+
+const CALENDAR_ACCESS_SETTLED = 'omni:calendar-access-settled'
+let accessRequest: Promise<void> | undefined
+const accessListeners = new Set<() => void>()
+const accessRefreshers = new Set<() => Promise<void>>()
+
+function subscribeToAccess(listener: () => void) {
+  accessListeners.add(listener)
+  return () => { accessListeners.delete(listener) }
+}
+
+export function useCalendarRequesting() {
+  return useSyncExternalStore(subscribeToAccess, () => accessRequest !== undefined)
+}
 
 const CALENDAR_CHANGED = 'omni:calendar-changed'
 
@@ -24,16 +38,28 @@ export function useCalendar(range?: CalendarRange, enabled = true) {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [actionError, setActionError] = useState('')
-  const [requesting, setRequesting] = useState(false)
+  const requesting = useCalendarRequesting()
   const revision = useRef(0)
+  const query = useRef({ startMs, endMs, enabled })
+  const forcedRefresh = useRef<Promise<void> | undefined>(undefined)
+  const mounted = useRef(false)
+  useLayoutEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false; ++revision.current }
+  }, [])
+  useLayoutEffect(() => {
+    query.current = { startMs, endMs, enabled }
+    ++revision.current
+    if (!enabled && !forcedRefresh.current) setLoading(false)
+  }, [startMs, endMs, enabled])
   const status = snapshot
     ? snapshot.startMs === startMs && snapshot.endMs === endMs
       ? snapshot.status
       : { ...snapshot.status, events: [] }
     : null
 
-  const refresh = useCallback(async () => {
-    if (!native || !enabled) return
+  const fetchStatus = useCallback(async () => {
+    const { startMs, endMs } = query.current
     const request = ++revision.current
     setLoading(true)
     setError('')
@@ -48,7 +74,41 @@ export function useCalendar(range?: CalendarRange, enabled = true) {
     } finally {
       if (request === revision.current) setLoading(false)
     }
-  }, [startMs, endMs, enabled])
+    return request === revision.current
+  }, [])
+
+  const refresh = useCallback(async () => {
+    if (!native || !query.current.enabled) return
+    if (forcedRefresh.current) return forcedRefresh.current
+    if (accessRequest) return
+    await fetchStatus()
+  }, [fetchStatus])
+
+  const refreshAfterAccess = useCallback(() => {
+    // A pending read may have started before this consent decision.
+    ++revision.current
+    if (!forcedRefresh.current) {
+      const pending = (async () => {
+        while (mounted.current && !await fetchStatus()) {
+          // Retry with the committed range if it changed during the read.
+        }
+      })()
+      forcedRefresh.current = pending.finally(() => { forcedRefresh.current = undefined })
+    }
+    return forcedRefresh.current
+  }, [fetchStatus])
+
+  useEffect(() => {
+    if (!native) return
+    accessRefreshers.add(refreshAfterAccess)
+    const settled = listen<string>(CALENDAR_ACCESS_SETTLED, ({ payload }) => {
+      if (payload !== getCurrentWindow().label) void refreshAfterAccess()
+    })
+    return () => {
+      accessRefreshers.delete(refreshAfterAccess)
+      void settled.then(stop => stop()).catch(() => {})
+    }
+  }, [refreshAfterAccess])
 
   useEffect(() => {
     if (!native || !enabled) return
@@ -59,24 +119,32 @@ export function useCalendar(range?: CalendarRange, enabled = true) {
     })
     const changed = listen(CALENDAR_CHANGED, () => void refresh())
     return () => {
-      ++revision.current
       window.clearInterval(timer)
       for (const subscription of [focus, changed]) void subscription.then(stop => stop()).catch(() => {})
     }
-  }, [refresh, enabled])
+  }, [refresh, startMs, endMs, enabled])
 
   async function requestAccess() {
-    setRequesting(true)
+    if (!native || accessRequest) return
+    ++revision.current
     setActionError('')
+    accessRequest = (async () => {
+      try {
+        const result = await invoke<{ granted: boolean; error: string | null }>('calendar_request_access')
+        if (!result.granted && result.error) setActionError(result.error)
+      } catch (err) {
+        setActionError(message(err))
+      } finally {
+        const broadcast = emit(CALENDAR_ACCESS_SETTLED, getCurrentWindow().label).catch(() => {})
+        await Promise.all([broadcast, ...Array.from(accessRefreshers, refresh => refresh())])
+      }
+    })()
+    accessListeners.forEach(listener => listener())
     try {
-      const result = await invoke<{ granted: boolean; error: string | null }>('calendar_request_access')
-      if (!result.granted && result.error) setActionError(result.error)
-      await refresh()
-      await emit(CALENDAR_CHANGED)
-    } catch (err) {
-      setActionError(message(err))
+      await accessRequest
     } finally {
-      setRequesting(false)
+      accessRequest = undefined
+      accessListeners.forEach(listener => listener())
     }
   }
 

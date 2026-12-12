@@ -159,8 +159,44 @@ fn window_minimize(window: WebviewWindow) -> Result<(), String> {
 
 #[tauri::command]
 fn window_quit(app: AppHandle) {
-    FORCE_QUIT.store(true, Ordering::Relaxed);
-    app.exit(0);
+    #[cfg(target_os = "macos")]
+    {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || hide_settings(&handle));
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        FORCE_QUIT.store(true, Ordering::Relaxed);
+        app.exit(0);
+    }
+}
+
+fn hide_settings(app: &AppHandle) {
+    if let Some(settings) = app.get_webview_window("settings") {
+        let _ = settings.hide();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+        interaction::trace(format_args!("settings hidden, activation policy accessory"));
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    use tauri::menu::MenuItemKind;
+
+    let menu = Menu::default(app)?;
+    // Tauri puts the application submenu first and its native Quit item last.
+    if let Some(MenuItemKind::Submenu(submenu)) = menu.items()?.into_iter().next() {
+        if let Some(quit) = submenu.items()?.last() {
+            submenu.remove(quit)?;
+            submenu.append(&MenuItem::with_id(
+                app, "hide-settings", "关闭偏好设置", true, Some("CmdOrCtrl+Q"),
+            )?)?;
+        }
+    }
+    Ok(menu)
 }
 
 #[tauri::command]
@@ -196,11 +232,11 @@ fn open_settings_window(app: &AppHandle, tab: Option<&str>) {
             .center()
             .build()
         {
-            let hidden = win.clone();
+            let handle = app.clone();
             win.on_window_event(move |event| {
                 if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
-                    let _ = hidden.hide();
+                    hide_settings(&handle);
                 }
             });
             let _ = win.show();
@@ -338,6 +374,12 @@ fn main() {
         }
     };
     let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(macos_menu).on_menu_event(|app, event| {
+        if event.id.as_ref() == "hide-settings" {
+            hide_settings(app);
+        }
+    });
     #[cfg(target_os = "windows")]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _, _| {
         if let Some(window) = app.get_webview_window("main") {
@@ -432,6 +474,11 @@ fn main() {
                 }
                 let native = window.clone();
                 window.on_window_event(move |event| {
+                    #[cfg(target_os = "macos")]
+                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                        api.prevent_close();
+                        hide_settings(native.app_handle());
+                    }
                     if matches!(event, tauri::WindowEvent::ScaleFactorChanged { .. }) {
                         interaction::apply_shape(&native);
                     } else if matches!(event, tauri::WindowEvent::Focused(false)) {
@@ -449,21 +496,10 @@ fn main() {
 
     app.run(|app, event| {
         match event {
-            tauri::RunEvent::ExitRequested { api, .. } => {
-                if !FORCE_QUIT.load(Ordering::Relaxed) {
+            tauri::RunEvent::ExitRequested { api, code, .. } => {
+                if code != Some(tauri::RESTART_EXIT_CODE) && !FORCE_QUIT.load(Ordering::Relaxed) {
                     api.prevent_exit();
-                    if let Some(settings_win) = app.get_webview_window("settings") {
-                        let _ = settings_win.hide();
-                    }
-                    #[cfg(target_os = "macos")]
-                    {
-                        if let Some(main_win) = app.get_webview_window("main") {
-                            interaction::release(&main_win);
-                            platform::show_passive(&main_win);
-                        }
-                        // macOS Command+Q hides from Dock while keeping the process, island, and menu bar tray active.
-                        let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
-                    }
+                    hide_settings(app);
                 }
             }
             #[cfg(target_os = "macos")]

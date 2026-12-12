@@ -13,11 +13,11 @@ export function CalendarAccess({ calendar }: { calendar: ReturnType<typeof useCa
       {error && <p role="status">{error}</p>}
     </div>
     <div className="module-empty-actions">
-      {(permission === 'not_determined' || permission === 'write_only') &&
+      {(requesting || permission === 'not_determined' || permission === 'write_only') &&
         <button className="pill-btn small primary" disabled={requesting}
           onClick={() => void requestAccess()}>{requesting ? '等待授权…' : '授权完整访问'}</button>}
-      {settingsNeeded && <button className="pill-btn small" onClick={() => void openSettings()}>打开系统设置</button>}
-      <button className="pill-btn small" disabled={loading} onClick={() => void refresh()}>刷新状态</button>
+      {settingsNeeded && <button className="pill-btn small" disabled={requesting} onClick={() => void openSettings()}>打开系统设置</button>}
+      <button className="pill-btn small" disabled={loading || requesting} onClick={() => void refresh()}>刷新状态</button>
     </div>
   </>
 }

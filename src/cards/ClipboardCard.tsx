@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { message, native } from '../native'
 import type { ClipboardSnapshot } from '../native'
 
-const empty: ClipboardSnapshot = { active: false, entries: [], error: null }
+const empty: ClipboardSnapshot = { active: native, entries: [], error: null }
 
 export function ClipboardCard({ active, notify }: { active: boolean; notify: (text: string) => void }) {
   const [snapshot, setSnapshot] = useState(empty)

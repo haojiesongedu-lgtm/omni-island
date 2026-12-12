@@ -26,13 +26,24 @@ pub struct Snapshot {
     error: Option<String>,
 }
 
-#[derive(Default)]
 struct History {
     active: bool,
     entries: VecDeque<Entry>,
     error: Option<String>,
     previous: Option<u64>,
     next_id: u64,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self {
+            active: true,
+            entries: VecDeque::new(),
+            error: None,
+            previous: None,
+            next_id: 0,
+        }
+    }
 }
 
 impl History {
@@ -161,7 +172,7 @@ fn run(receiver: Receiver<Job>) {
                 if active && !history.active {
                     skip_current = true;
                     next_capture = Instant::now() + POLL;
-                    // Acknowledge the opt-in after taking the baseline, before the next copy.
+                    // Take a fresh baseline before acknowledging that recording resumed.
                     capture(&mut history, &mut handle, &mut skip_current);
                 }
                 history.active = active;
@@ -247,12 +258,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn opt_in_capacity_and_clear_are_memory_only() {
+    fn default_recording_respects_capacity_pause_and_clear() {
         let mut history = History::default();
-        history.observe("never collected".into());
-        assert!(history.entries.is_empty());
-
-        history.active = true;
+        assert!(history.snapshot().active);
+        history.observe("first copy".into());
+        assert_eq!(history.entries.len(), 1);
         for number in 0..30 {
             history.observe(format!("entry {number}"));
         }
@@ -277,5 +287,8 @@ mod tests {
             .any(|item| item.text == "copied during a pause"));
         history.clear();
         assert!(history.entries.is_empty());
+        history.active = true;
+        history.observe("copied after resume".into());
+        assert_eq!(history.entries[0].text, "copied after resume");
     }
 }

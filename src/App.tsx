@@ -21,7 +21,7 @@ import {
 import type { IslandCardId, Preferences } from './interaction'
 import { AgentsCard, AgentsCompanion, useAgentsUsage } from './cards/AgentsCard'
 import { CalendarCard, CalendarCompanion } from './cards/CalendarCard'
-import { useCalendar } from './calendar'
+import { useCalendar, useCalendarRequesting } from './calendar'
 import { localDayRange } from './calendarDates'
 import { ClipboardCard } from './cards/ClipboardCard'
 import { Equalizer, MediaCard, useMedia } from './cards/MediaCard'
@@ -139,7 +139,8 @@ export function App() {
   const [picking, setPicking] = useState(false)
   const [calendarEditing, setCalendarEditing] = useState(false)
   const [weatherPicker, setWeatherPicker] = useState(false)
-  const modalBusy = calendarEditing || weatherPicker
+  const calendarRequesting = useCalendarRequesting()
+  const modalBusy = calendarEditing || calendarRequesting || weatherPicker
   const [ready, setReady] = useState(false)
   const [layout, setLayout] = useState<IslandState>('compact')
   const [selected, setSelected] = useState<IslandCardId>('media')
@@ -217,6 +218,8 @@ export function App() {
     const ids = visibleCardIds(prefs)
     return ids.map(id => cardMap[id]).filter(Boolean)
   }, [prefs])
+  const calendarEnabled = prefs.enabledCards.calendar
+  const mountedCards = calendarEnabled ? cards : [...cards, cardMap.calendar]
 
   useEffect(() => {
     if (!cards.some(c => c.id === selected) && cards[0]) {
@@ -537,7 +540,7 @@ export function App() {
   function onWheel(event: WheelEvent<HTMLDivElement>) {
     if (!expanded || modalBusy || picking || dragging) return
     if (hasScrollableRoom(event.target, event.deltaX, event.deltaY)) return
-    const moved = wheelPager(event.deltaX, event.deltaY)
+    const moved = wheelPager(event.deltaX, event.deltaY, event.deltaMode)
     if (moved !== 0) event.preventDefault()
   }
 
@@ -646,9 +649,10 @@ export function App() {
           </div>
         </div>
         <div className="card-stage">
-          {cards.map(card => <section key={card.id} id={`panel-${card.id}`} className="card-pane"
-            role="tabpanel" aria-labelledby={`tab-${card.id}`} hidden={selected !== card.id}>
-            {card.render(context, expanded && selected === card.id)}
+          {mountedCards.map(card => <section
+            key={card.id} id={`panel-${card.id}`} className="card-pane" role="tabpanel"
+            aria-labelledby={`tab-${card.id}`} hidden={selected !== card.id || card.id === 'calendar' && !calendarEnabled}>
+            {card.render(context, expanded && selected === card.id && (card.id !== 'calendar' || calendarEnabled))}
           </section>)}
         </div>
         {(mode === 'floating_window' || inputWarning) && native &&

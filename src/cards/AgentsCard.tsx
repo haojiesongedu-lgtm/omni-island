@@ -54,20 +54,22 @@ export function AgentsCard({ usage }: { usage: ReturnType<typeof useAgentsUsage>
               {agent.name}
             </span>
             <span className="agent-badge">
-              {agent.status === 'active' ? '活跃' : agent.installed ? '已安装' : '未安装'}
+              {agent.status === 'active' ? '活跃' : agent.status === 'unknown' ? '状态未知' : agent.installed ? '已安装' : '未安装'}
             </span>
           </div>
           <p className="agent-summary" title={agent.summary}>{agent.summary}</p>
-          {agent.primaryQuota && <div className="quota-row">
-            <div className="quota-meta">
-              <span>{agent.primaryQuota.label}</span>
-              <strong>{Math.round(agent.primaryQuota.usedPercent)}%</strong>
+          {agent.installed && !agent.primaryQuota && !agent.secondaryQuota &&
+            <p className="agent-summary">额度未知</p>}
+          {[agent.primaryQuota, agent.secondaryQuota].map(quota => quota && <div className="quota-row" key={quota.label}>
+            <div className="quota-meta" title={quota.resetLabel ?? undefined}>
+              <span>{quota.label}{quota.resetLabel ? ` · ${quota.resetLabel}` : ''}</span>
+              <strong>剩余 {Math.round(quota.remainingPercent)}%</strong>
             </div>
             <div className="quota-bar">
-              <span className={agent.primaryQuota.usedPercent >= 85 ? 'warn' : ''}
-                style={{ width: `${agent.primaryQuota.usedPercent}%` }} />
+              <span className={quota.remainingPercent <= 15 ? 'warn' : ''}
+                style={{ width: `${quota.remainingPercent}%` }} />
             </div>
-          </div>}
+          </div>)}
         </div>)}
       </div>}
   </div>
@@ -87,7 +89,7 @@ export function AgentsCompanion({ usage, onOpen }: {
       <Icon name="agents" size={16} />
       <span>Agent 用量</span>
     </div>
-    <strong>{codex?.primaryQuota ? `${Math.round(codex.primaryQuota.usedPercent)}%` : `${activeCount}/${installedCount}`}</strong>
-    <small>{codex?.primaryQuota ? `Codex ${codex.primaryQuota.label}` : `${activeCount} 个活跃代理`}</small>
+    <strong>{codex?.primaryQuota ? `${Math.round(codex.primaryQuota.remainingPercent)}%` : `${activeCount}/${installedCount}`}</strong>
+    <small>{codex?.primaryQuota ? `Codex ${codex.primaryQuota.label}剩余` : `${activeCount} 个活跃代理`}</small>
   </button>
 }

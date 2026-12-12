@@ -15,7 +15,7 @@ import {
   parsePreferences,
   resolveTheme,
   visibleCardIds,
-  WHEEL_COOLDOWN_MS,
+  WHEEL_GAP_MS,
   WHEEL_THRESHOLD,
 } from './interaction'
 import { addPaths, fileName, SHELF_CAPACITY } from './shelf'
@@ -97,7 +97,7 @@ describe('hover, preferences, theme, and update badge policy', () => {
     expect(hasPendingUpdateBadge(true, null, null)).toBe(false)
   })
 
-  it('accumulates wheel/trackpad swipes cleanly with cooldown to flip one page at a time', () => {
+  it('latches a swipe through a long inertia tail and direction jitter', () => {
     let now = 1000
     const steps: Array<-1 | 1> = []
     const pager = createWheelPager(dir => steps.push(dir), () => now)
@@ -105,15 +105,30 @@ describe('hover, preferences, theme, and update badge policy', () => {
     expect(pager(0, 18)).toBe(0)
     now += 20
     expect(pager(0, 26)).toBe(1)
+    for (let elapsed = 40; elapsed <= 1200; elapsed += 40) {
+      now += 40
+      expect(pager(0, Math.max(0.25, 72 - elapsed / 15))).toBe(0)
+      expect(pager(0, -8)).toBe(0)
+      expect(pager(-80, -8)).toBe(0)
+    }
     expect(steps).toEqual([1])
 
-    now += 40
-    expect(pager(0, 80)).toBe(0)
-    expect(steps).toEqual([1])
+    now += WHEEL_GAP_MS
+    expect(pager(0, WHEEL_THRESHOLD)).toBe(1)
+    now += 20
+    expect(pager(0, -32)).toBe(0)
+    now += 20
+    expect(pager(0, -32)).toBe(-1)
+    expect(steps).toEqual([1, 1, -1])
+  })
 
-    now += WHEEL_COOLDOWN_MS
-    expect(pager(0, -WHEEL_THRESHOLD)).toBe(-1)
-    expect(steps).toEqual([1, -1])
+  it('turns discrete mouse wheel ticks into separate page steps', () => {
+    const steps: Array<-1 | 1> = []
+    const pager = createWheelPager(dir => steps.push(dir), () => 1000)
+    expect(pager(0, 3, 1)).toBe(1)
+    expect(pager(0, 3, 1)).toBe(1)
+    expect(pager(-1, 0, 2)).toBe(-1)
+    expect(steps).toEqual([1, 1, -1])
   })
 })
 

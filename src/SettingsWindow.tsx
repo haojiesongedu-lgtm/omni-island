@@ -245,7 +245,7 @@ export function SettingsWindow() {
 
       <div className="settings-sidebar-foot">
         <button className="danger-btn" onClick={() => { if (native) void invoke('window_quit') }}>
-          彻底退出 OmniIsland
+          {info.os === 'macos' ? '关闭偏好设置' : '彻底退出 OmniIsland'}
         </button>
       </div>
     </aside>
@@ -382,7 +382,7 @@ export function SettingsWindow() {
               : null)
               : <span className="status-pill ok">本地存储已就绪</span>}
           </div>
-          {info.calendarNativeSync && calStatus?.permission !== 'authorized' &&
+          {info.calendarNativeSync && (calendar.requesting || calStatus?.permission !== 'authorized') &&
             <div className="field-row"><CalendarAccess calendar={calendar} /></div>}
         </div>
       </section>}

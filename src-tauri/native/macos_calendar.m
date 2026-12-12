@@ -191,15 +191,17 @@ char *omni_cal_request_access_json(void) {
             group = pending_request;
             result = request_result;
             EKEventStore *eventStore = shared_store();
-            void (^completion)(BOOL, NSError *) = ^(__unused BOOL granted, NSError *error) {
+            void (^completion)(BOOL, NSError *) = ^(BOOL granted, NSError *error) {
                 dispatch_async(calendar_queue(), ^{
                     dispatch_group_t finished = pending_request;
                     pending_request = nil;
                     // Discard the store used before the consent decision.
+                    [store reset];
                     store = nil;
                     EKAuthorizationStatus updated = authorization();
-                    request_result[@"granted"] = @(can_read(updated));
-                    request_result[@"error"] = can_read(updated) || !error
+                    if (can_read(updated)) [shared_store() refreshSourcesIfNecessary];
+                    request_result[@"granted"] = @(granted || can_read(updated));
+                    request_result[@"error"] = granted || can_read(updated) || !error
                         ? [NSNull null] : error.localizedDescription;
                     request_result = nil;
                     dispatch_group_leave(finished);

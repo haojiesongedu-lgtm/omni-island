@@ -63,7 +63,16 @@ mod imp {
     }
 
     pub fn request_access() -> Result<serde_json::Value, String> {
-        unsafe { take_json(omni_cal_request_access_json()) }
+        let result = unsafe { take_json(omni_cal_request_access_json()) };
+        crate::interaction::trace(format_args!(
+            "calendar access result={}",
+            match result.as_ref().ok().and_then(|val| val["granted"].as_bool()) {
+                Some(true) => "granted",
+                Some(false) if result.as_ref().is_ok_and(|val| val["error"].is_null()) => "denied",
+                _ => "error",
+            },
+        ));
+        result
     }
 
     pub fn upsert(_app: &AppHandle, payload: CalendarUpsertPayload) -> Result<CalendarActionResult, String> {
