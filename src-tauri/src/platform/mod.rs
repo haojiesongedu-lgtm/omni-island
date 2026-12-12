@@ -26,7 +26,7 @@ use macos as desktop;
 #[cfg(target_os = "windows")]
 use windows as desktop;
 
-pub use desktop::{media_artwork, media_control, media_snapshot};
+pub use desktop::{media_artwork, media_control, media_seek, media_snapshot};
 #[cfg(target_os = "macos")]
 pub use desktop::{notch_width, observe_mouse_motion, pointer};
 
@@ -206,6 +206,31 @@ mod tests {
         assert!(!body.contains(346., 215.));
         assert!(!body.contains(23., 2.));
         assert!(!body.contains(25., 201.));
+    }
+
+    #[test]
+    fn buffered_detail_bounds_are_valid_at_fractional_positions() {
+        let hit = Shape {
+            x: 14.,
+            y: 0.,
+            width: 704.,
+            height: 322.,
+            top_radius: 0.,
+            bottom_radius: 34.,
+        };
+        assert!(hit.valid());
+        assert!(hit.contains(14., 0.));
+        assert!(!hit.contains(13., 0.));
+        assert!(Shape {
+            x: 18.25,
+            y: 4.,
+            width: 696.,
+            height: 324.,
+            top_radius: 32.,
+            bottom_radius: 32.
+        }
+        .valid());
+        assert!(!Shape { width: 800., ..hit }.valid());
     }
 
     #[test]

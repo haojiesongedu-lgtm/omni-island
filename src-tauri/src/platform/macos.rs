@@ -225,6 +225,7 @@ fn query(player: &Player) -> Result<Option<Session>, String> {
         playing: *state == "playing",
         seconds: position.replace(',', ".").parse().ok(),
         duration: duration.replace(',', ".").parse().ok(),
+        seek: true,
         previous: true,
         toggle: true,
         next: true,
@@ -275,6 +276,24 @@ pub fn media_control(id: &str, action: Control) -> Result<(), String> {
         return Err("播放器已关闭".into());
     }
     Ok(())
+}
+
+pub fn media_seek(id: &str, seconds: f64) -> Result<(), String> {
+    let player = PLAYERS.iter().find(|p| p.id == id).ok_or("播放器已切换")?;
+    if !running(player.id) {
+        return Err("播放器已关闭".into());
+    }
+    script(&format!(
+        r#"with timeout of 4 seconds
+        if application id "{}" is running then
+            tell application id "{}" to set player position to {}
+        end if
+    end timeout"#,
+        player.id,
+        player.id,
+        seconds.round() as i32
+    ))
+    .map(|_| ())
 }
 
 pub fn media_artwork(id: &str) -> Option<Vec<u8>> {

@@ -5,12 +5,12 @@ import { normalizeWeatherCities } from './weatherCities'
 export const HOVER_OPEN_MS = 150
 export const HOVER_CLOSE_MS = 260
 
-export type IslandCardId = 'media' | 'shelf' | 'weather' | 'calendar' | 'clipboard' | 'agents'
+export type IslandCardId = 'media' | 'shelf' | 'weather' | 'calendar' | 'clipboard' | 'agents' | 'notifications' | 'monitor'
 export type CompanionId = 'none' | 'weather' | 'calendar' | 'agents'
 export type CompactDisplayId = 'media' | 'weather' | 'agents'
 export type ThemeMode = 'system' | 'dark' | 'light'
 
-export const ALL_CARDS: readonly IslandCardId[] = ['media', 'shelf', 'weather', 'calendar', 'clipboard', 'agents']
+export const ALL_CARDS: readonly IslandCardId[] = ['media', 'shelf', 'weather', 'calendar', 'clipboard', 'agents', 'notifications', 'monitor']
 
 export interface CardMeta {
   id: IslandCardId
@@ -24,6 +24,8 @@ export const CARD_CATALOG: Record<IslandCardId, CardMeta> = {
   weather: { id: 'weather', title: '实时天气', description: '多城市切换、小时曲线、降水概率与多日预报' },
   calendar: { id: 'calendar', title: '日历日程', description: '月历视图与日程管理（macOS 双向同步系统日历）' },
   clipboard: { id: 'clipboard', title: '剪贴板历史', description: '纯文本历史记录与一键恢复' },
+  monitor: { id: 'monitor', title: '系统监控', description: '实时系统指标' },
+  notifications: { id: 'notifications', title: '通知中心', description: 'Agent 提醒与软件更新' },
   agents: { id: 'agents', title: 'Agent 用量', description: '查看本机 Codex / Claude / Gemini / Qoder 会话与额度' },
 }
 
@@ -55,7 +57,7 @@ export const initialPreferences: Preferences = {
   avoidFullscreen: true,
   maximizeHint: false,
   autoCheckUpdate: true,
-  cardOrder: ['media', 'shelf', 'weather', 'calendar', 'clipboard', 'agents'],
+  cardOrder: ['media', 'shelf', 'weather', 'calendar', 'clipboard', 'agents', 'notifications', 'monitor'],
   enabledCards: {
     media: true,
     shelf: true,
@@ -63,6 +65,8 @@ export const initialPreferences: Preferences = {
     calendar: true,
     clipboard: true,
     agents: true,
+    notifications: true,
+    monitor: true,
   },
   homeCompanion: 'calendar',
   compactDisplay: 'media',

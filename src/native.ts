@@ -3,7 +3,6 @@ import { invoke } from '@tauri-apps/api/core'
 export const native = '__TAURI_INTERNALS__' in window
 
 export type Mode = 'mac_top' | 'win32' | 'x11' | 'layer_shell' | 'floating_window'
-export type IslandState = 'compact' | 'hud' | 'expanded'
 export type MediaAction = 'previous' | 'toggle' | 'next'
 
 export interface MediaSession {
@@ -14,6 +13,7 @@ export interface MediaSession {
   playing: boolean
   seconds: number | null
   duration: number | null
+  seek: boolean
   previous: boolean
   toggle: boolean
   next: boolean
@@ -166,14 +166,18 @@ export function syncShape(element: HTMLElement) {
   const top = parseFloat(style.borderTopLeftRadius)
   const bottom = parseFloat(style.borderBottomLeftRadius)
   const scale = Math.min(1, rect.width / (2 * Math.max(top, bottom) || 1), rect.height / (top + bottom || 1))
+  // Match the wrapper's six-pixel hover buffer. Keep attached ears decorative.
+  const pad = 6
+  const attached = rect.y < 1 && top === 0
+  const up = attached ? 0 : Math.min(rect.y, pad)
   return invoke('window_shape', {
     shape: {
-      x: rect.x,
-      y: rect.y,
-      width: rect.width,
-      height: rect.height,
-      topRadius: top * scale,
-      bottomRadius: bottom * scale,
+      x: rect.x - pad,
+      y: rect.y - up,
+      width: rect.width + pad * 2,
+      height: rect.height + up + pad,
+      topRadius: attached ? 0 : top * scale + up,
+      bottomRadius: bottom * scale + pad,
     },
   })
 }

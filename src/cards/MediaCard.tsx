@@ -100,7 +100,20 @@ export function useMedia() {
       setControlling(false)
     }
   }, [session, controlling])
-  return { connected, session, loading, controlling, error, connect, disconnect, control, artwork, accent }
+  const seek = async (seconds: number) => {
+    if (!session?.seek || controlling) return
+    const version = generation.current
+    setControlling(true)
+    try {
+      await invoke('media_seek', { id: session.id, seconds })
+      if (generation.current === version) setSession(old => old?.id === session.id ? { ...old, seconds } : old)
+    } catch (error) {
+      if (generation.current === version) setError(message(error))
+    } finally {
+      setControlling(false)
+    }
+  }
+  return { seek, connected, session, loading, controlling, error, connect, disconnect, control, artwork, accent }
 }
 
 export function Equalizer({ playing }: { playing: boolean }) {
@@ -115,6 +128,8 @@ function time(seconds: number | null) {
 export function MediaCard({ media, companion }: { media: ReturnType<typeof useMedia>; companion?: ReactNode }) {
   const { t } = useI18n()
   const { session, error, connected, loading, controlling, connect, disconnect, control, artwork } = media
+  const [preview, setPreview] = useState<number | null>(null)
+  useEffect(() => setPreview(null), [session?.id, session?.title])
   const fraction = session?.duration && session.seconds !== null
     ? Math.max(0, Math.min(100, 100 * session.seconds / session.duration))
     : 0
@@ -138,8 +153,15 @@ export function MediaCard({ media, companion }: { media: ReturnType<typeof useMe
           <div className="track-header"><div className="track-title" title={session.title}>{session.title}</div><Equalizer playing={session.playing} /></div>
           <div className="track-artist" title={`${session.artist} · ${session.source}`}>{session.artist || t('media.artist.unknown')} <span className="media-source-text">· {session.source}</span></div>
           <div className="scrubber" aria-label={t('media.scrubber')}>
-            <span className="prog-track"><span style={{ width: `${fraction}%` }} /></span>
-            <span className="scrubber-times"><span>{time(session.seconds)}</span><span>{time(session.duration)}</span></span>
+            {session.seek && session.duration && session.seconds !== null
+              ? <input type="range" min={0} max={session.duration} disabled={controlling}
+                  value={preview ?? session.seconds} aria-label={t('media.scrubber')}
+                  onChange={e => setPreview(e.currentTarget.valueAsNumber)}
+                  onPointerUp={e => { setPreview(null); void media.seek(e.currentTarget.valueAsNumber) }}
+                  onPointerCancel={() => setPreview(null)}
+                  onKeyUp={e => { if (preview !== null) { setPreview(null); void media.seek(e.currentTarget.valueAsNumber) } }} />
+              : <span className="prog-track"><span style={{ width: `${fraction}%` }} /></span>}
+            <span className="scrubber-times"><span>{time(preview ?? session.seconds)}</span><span>{time(session.duration)}</span></span>
           </div>
           <div className="media-controls">
             <button className="ctrl-btn" aria-label={t('media.control.previous')} disabled={controlling || !session.previous} onClick={() => void control('previous')}><Icon name="previous" size={18} /></button>

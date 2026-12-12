@@ -3,7 +3,7 @@ import { emit, listen } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { check } from '@tauri-apps/plugin-updater'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { CSSProperties, KeyboardEvent, WheelEvent } from 'react'
+import type { CSSProperties, KeyboardEvent } from 'react'
 import { Ear, Icon } from './icons'
 import type { IconName } from './icons'
 import { createTranslator, resolveLocale } from './i18n'
@@ -20,6 +20,7 @@ import {
   resolveTheme,
   SETTINGS_KEY,
   visibleCardIds,
+  WHEEL_GAP_MS,
 } from './interaction'
 import type { IslandCardId, Preferences } from './interaction'
 import { AgentsCard, AgentsCompanion, useAgentsUsage } from './cards/AgentsCard'
@@ -32,12 +33,22 @@ import { ShelfCard } from './cards/ShelfCard'
 import { defineCards } from './cards/types'
 import { formatTemp, useWeather, WeatherCard, WeatherCompanion } from './cards/WeatherCard'
 import { message, native, syncShape } from './native'
-import type { IslandState, Mode } from './native'
+import type { Mode } from './native'
+import { activityFor, hudDuration, islandState, lowQuota, screenFor, tabTarget } from './islandState'
+import type { Detail } from './islandState'
+import { LoadIcon, MonitorCard, useMonitor } from './cards/MonitorCard'
+import { NoticesCard, useNotices } from './cards/NotificationsCard'
 import { addPaths } from './shelf'
 import { changeWeatherCity } from './weatherCities'
 import type { CityAction } from './weatherCities'
 
 interface CardsContext {
+  detail: Detail | null
+  openDetail: (detail: Detail) => void
+  monitor: ReturnType<typeof useMonitor>
+  notices: ReturnType<typeof useNotices>
+  go: (agent: boolean) => void
+
   media: ReturnType<typeof useMedia>
   weather: ReturnType<typeof useWeather>
   calendar: ReturnType<typeof useCalendar>
@@ -107,13 +118,24 @@ const allCards = defineCards<CardsContext, IslandCardId>(
     id: 'agents',
     title: 'Agent 用量',
     icon: 'agents',
-    render: context => <AgentsCard usage={context.agents} />,
+    render: c => <AgentsCard usage={c.agents} id={c.detail?.kind === 'agent' ? c.detail.id : undefined}
+      onOpen={id => c.openDetail({ kind: 'agent', id })} />,
+  },
+  {
+    id: 'notifications', title: '通知中心', icon: 'bell',
+    render: c => <NoticesCard notices={c.notices} id={c.detail?.kind === 'notice' ? c.detail.id : undefined}
+      go={c.go} open={id => c.openDetail({ kind: 'notice', id })} />,
+  },
+  {
+    id: 'monitor', title: '系统监控', icon: 'pulse',
+    render: c => <MonitorCard monitor={c.monitor} detail={c.detail?.kind === 'monitor'}
+      onOpen={() => c.openDetail({ kind: 'monitor', id: 'monitor' })} />,
   },
 )
 
 const cardMap = Object.fromEntries(allCards.map(c => [c.id, c])) as Record<IslandCardId, (typeof allCards)[number]>
 
-type StableState = Exclude<IslandState, 'hud'>
+type StableState = 'compact' | 'expanded'
 type Presentation = 'normal' | 'maximized' | 'fullscreen'
 interface SystemHud { label: string; icon: IconName; percent: number }
 interface WindowInfo { mode: Mode; notchWidth: number | null; passthrough: boolean; foregroundDetection: boolean }
@@ -135,11 +157,21 @@ export function App() {
   const [calendarEditing, setCalendarEditing] = useState(false)
   const [weatherPicker, setWeatherPicker] = useState(false)
   const calendarRequesting = useCalendarRequesting()
-  const modalBusy = calendarEditing || calendarRequesting || weatherPicker
+  const [detail, setDetail] = useState<Detail | null>(null)
+  const [visible, setVisible] = useState(true)
+  const [pageVisible, setPageVisible] = useState(!document.hidden)
+  const locked = !!detail || calendarEditing || weatherPicker
+  const modalBusy = locked || calendarRequesting
+  const returnFocus = useRef<HTMLElement | null>(null)
+  useEffect(() => {
+    const update = () => setPageVisible(!document.hidden)
+    document.addEventListener('visibilitychange', update)
+    return () => document.removeEventListener('visibilitychange', update)
+  }, [])
   const [ready, setReady] = useState(false)
-  const [layout, setLayout] = useState<IslandState>('compact')
+  const [layout, setLayout] = useState<StableState | 'hud'>('compact')
   const [selected, setSelected] = useState<IslandCardId>('media')
-  const [hud, setHud] = useState<{ text: string; serial: number; signal?: SystemHud }>({ text: '', serial: 0 })
+  const [hud, setHud] = useState<{ text: string; serial: number; signal?: SystemHud; warning?: boolean }>({ text: '', serial: 0 })
   const [paths, setPaths] = useState<string[]>([])
   const [dragging, setDragging] = useState(false)
   const [inputWarning, setInputWarning] = useState(false)
@@ -155,6 +187,8 @@ export function App() {
   const dragOrigin = useRef<{ state: StableState; card: IslandCardId } | null>(null)
   const hudTimeout = useRef<number | undefined>(undefined)
 
+  const resolvedLocale = resolveLocale(prefs.locale, typeof navigator !== 'undefined' ? navigator.language : 'zh-CN')
+  const t = useMemo(() => createTranslator(resolvedLocale), [resolvedLocale])
   const resolvedTheme = resolveTheme(prefs.theme, systemDark)
   useEffect(() => {
     document.documentElement.dataset.theme = resolvedTheme
@@ -209,6 +243,19 @@ export function App() {
 
   const hasUpdateBadge = hasPendingUpdateBadge(prefs.autoCheckUpdate, availableUpdateVersion, dismissedUpdateVersion)
 
+  const enabledAgents = prefs.enabledCards.agents ? agents.data?.agents ?? [] : []
+  const low = lowQuota(enabledAgents)
+  const activeAgent = enabledAgents.find(a => a.status === 'active')
+  const pinnedAgent = prefs.compactDisplay === 'agents' ? enabledAgents.find(a => a.primaryQuota) : undefined
+  const pinnedWeather = prefs.compactDisplay === 'weather' && prefs.enabledCards.weather ? weather.data : null
+  const notices = useNotices(hasUpdateBadge ? availableUpdateVersion : null, low)
+  const monitor = useMonitor(visible && pageVisible && prefs.enabledCards.monitor,
+    expanded && selected === 'monitor', detail?.kind === 'monitor')
+  const activity = activityFor(!!low || hasUpdateBadge || (prefs.enabledCards.notifications && notices.unread > 0),
+    !!media.session?.playing && prefs.enabledCards.media, !!activeAgent, monitor.high) ?? (pinnedWeather ? 'weather' : pinnedAgent ? 'agent' : null)
+  const state = islandState({ detail: locked, expanded, hud: layout === 'hud', activity: !!activity })
+  const screen = screenFor(mode, notchWidth)
+
   const cards = useMemo(() => {
     const ids = visibleCardIds(prefs)
     return ids.map(id => cardMap[id]).filter(Boolean)
@@ -218,25 +265,26 @@ export function App() {
 
   useEffect(() => {
     if (!cards.some(c => c.id === selected) && cards[0]) {
+      setDetail(null)
       setSelected(cards[0].id)
     }
   }, [cards, selected])
 
   const passthrough = prefs.passthrough && canPass && shortcut
   const indicator = prefs.maximizeHint && presentation === 'maximized' && layout === 'compact'
-  const capsule = layout === 'compact'
-    ? (indicator ? 'indicator' : hasUpdateBadge ? 'compact-music has-update-badge' : 'compact-music')
-    : layout
+  const capsule = layout === 'compact' ? (indicator ? 'indicator' : 'compact-music') : layout
   const busy = picking || dragging || modalBusy
-  const latest = useRef({ manual, picking, dragging, modalBusy, prefs, passthrough, expanded, selected, layout })
-  latest.current = { manual, picking, dragging, modalBusy, prefs, passthrough, expanded, selected, layout }
+  const latest = useRef({ manual, picking, dragging, modalBusy, prefs, passthrough, expanded, selected, layout, visible, locked })
+  latest.current = { manual, picking, dragging, modalBusy, prefs, passthrough, expanded, selected, layout, visible, locked }
 
   const change = useCallback((next: StableState) => {
     window.clearTimeout(hudTimeout.current)
+    setHud(prev => ({ text: '', serial: prev.serial }))
     returnTo.current = next
     setLayout(next)
     if (next === 'compact') {
       setManual(false)
+      setDetail(null)
       setCalendarEditing(false)
       setWeatherPicker(false)
       suppressHover.current = hovered.current
@@ -244,12 +292,27 @@ export function App() {
     }
   }, [])
 
-  const showHud = useCallback((text: string, signal?: SystemHud) => {
+  const showHud = useCallback((text: string, signal?: SystemHud, warning = false) => {
+    const current = latest.current
+    if (!current.visible || ((signal || warning) && (current.picking || current.modalBusy || current.dragging))) return
     window.clearTimeout(hudTimeout.current)
-    setHud(previous => ({ text, serial: previous.serial + 1, signal }))
-    setLayout('hud')
-    hudTimeout.current = window.setTimeout(() => setLayout(returnTo.current), 2100)
+    const inline = returnTo.current === 'expanded'
+    setHud(previous => ({ text, serial: previous.serial + 1, signal, warning }))
+    if (!inline) setLayout('hud')
+    hudTimeout.current = window.setTimeout(() => {
+      setHud(previous => ({ text: '', serial: previous.serial }))
+      setLayout(returnTo.current)
+    }, hudDuration(inline, warning))
   }, [])
+
+  const seenNotice = useRef('')
+  useEffect(() => {
+    const n = notices.list[0]
+    if (!n || seenNotice.current === n.id || !prefs.enabledCards.notifications) return
+    seenNotice.current = n.id
+    showHud(n.agent ? t('notice.low', { name: n.agent, value: n.value })
+      : t('notice.new', { version: n.value }), undefined, true)
+  }, [notices.list, prefs.enabledCards.notifications, showHud, t])
 
   const notify = showHud
   const dwell = useMemo(() => createDwell(phase => {
@@ -283,16 +346,17 @@ export function App() {
   useEffect(() => {
     if (!native || !ready) return
     void invoke('window_interaction', {
-      prefs: { ...prefs, passthrough },
-      expanded: expanded || (layout === 'hud' && returnTo.current === 'expanded'),
+      prefs: { trigger: prefs.trigger, avoidFullscreen: prefs.avoidFullscreen, passthrough },
+      expanded,
+      detail: locked,
       busy,
     }).catch(() => setInputWarning(true))
-  }, [prefs, passthrough, expanded, layout, busy, ready])
+  }, [prefs, passthrough, expanded, layout, busy, ready, locked])
 
   const add = useCallback((incoming: string[]) => {
     setPaths(current => addPaths(current, incoming))
-    notify(incoming.length === 1 ? '已暂存' : '已更新')
-  }, [notify])
+    notify(t(incoming.length === 1 ? 'app.notify.staged' : 'app.notify.updated'))
+  }, [notify, t])
 
   const handlePointer = useCallback((phase: 'enter' | 'leave') => {
     hovered.current = phase === 'enter'
@@ -318,6 +382,7 @@ export function App() {
     setWeatherPicker(active)
     dwell.cancel()
     if (active) {
+      setManual(true)
       if (native) void invoke('window_engage').catch(() => setInputWarning(true))
     } else {
       if (!manual && native) {
@@ -333,6 +398,7 @@ export function App() {
   }
 
   function selectCard(id: IslandCardId) {
+    setDetail(null)
     if (id !== 'weather' && weatherPicker) onWeatherPickerChange(false)
     setSelected(id)
   }
@@ -363,11 +429,14 @@ export function App() {
       listen<{ version: string }>('omni:update-dismissed', ({ payload }) => {
         setDismissedUpdateVersion(payload.version)
       }),
+      listen<boolean>('island-visibility', ({ payload }) => setVisible(payload)),
+      listen('island-back', () => document.querySelector<HTMLButtonElement>('[data-detail-back]')?.click()),
       listen<boolean>('island-hover', ({ payload }) => {
         handlePointer(payload ? 'enter' : 'leave')
       }),
       listen<'open' | 'close'>('island-request', ({ payload }) => {
         dwell.cancel()
+        if (latest.current.locked) return
         if (payload === 'open') {
           setManual(true)
           change('expanded')
@@ -386,12 +455,14 @@ export function App() {
       listen<Presentation>('island-presentation', ({ payload }) => setPresentation(payload)),
       listen<number>('island-display', ({ payload }) => setNotchWidth(payload)),
       listen<SystemHud>('island-system-hud', ({ payload }) => {
-        if (!latest.current.picking && !latest.current.modalBusy && !dragOrigin.current) showHud(payload.label, payload)
+        const labels: Record<string, TranslationKey> = { 音量: 'desk.volume', 静音: 'desk.mute', 亮度: 'desk.screen', 键盘背光: 'desk.keys' }
+        const key = labels[payload.label]
+        if (!dragOrigin.current) showHud(key ? t(key) : payload.label, payload)
       }),
       listen('island-input-warning', () => setInputWarning(true)),
       getCurrentWebview().onDragDropEvent(({ payload }) => {
         const current = latest.current
-        if (current.passthrough && !current.expanded && !dragOrigin.current) return
+        if (current.modalBusy || current.picking || (current.passthrough && !current.expanded && !dragOrigin.current)) return
         if (payload.type === 'enter' && payload.paths.length && !dragOrigin.current) {
           dwell.cancel()
           dragOrigin.current = { state: returnTo.current, card: current.selected }
@@ -428,7 +499,7 @@ export function App() {
       gone = true
       for (const subscription of subscriptions) void subscription.then(unlisten => unlisten()).catch(() => {})
     }
-  }, [add, change, dwell, handlePointer, showHud])
+  }, [add, change, dwell, handlePointer, showHud, t])
 
   useEffect(() => {
     if (!native || !ready) return
@@ -457,12 +528,14 @@ export function App() {
     }
     const observer = new ResizeObserver(schedule)
     observer.observe(element)
+    window.addEventListener('resize', schedule)
     element.addEventListener('transitionend', schedule)
-    schedule()
+    report()
     void invoke('window_ready').catch(() => setInputWarning(true))
     return () => {
       disposed = true
       observer.disconnect()
+      window.removeEventListener('resize', schedule)
       element.removeEventListener('transitionend', schedule)
       cancelAnimationFrame(frame)
     }
@@ -471,7 +544,7 @@ export function App() {
   function expand(card = selected, keepOpen = false) {
     if (passthrough && layout === 'compact' && !keepOpen) return
     selectCard(card)
-    if (keepOpen) setManual(true)
+    if (keepOpen || prefs.trigger === 'click') setManual(true)
     change('expanded')
     dwell.cancel()
     if (native) void invoke('window_engage').catch(() => setInputWarning(true))
@@ -481,7 +554,7 @@ export function App() {
   function collapse() {
     dwell.cancel()
     change('compact')
-    requestAnimationFrame(() => compact.current?.focus())
+    if (!native) requestAnimationFrame(() => compact.current?.focus())
   }
 
   function openSettingsTab(tab?: string) {
@@ -490,9 +563,44 @@ export function App() {
     if (native) void invoke('open_settings', { tab: target }).catch(err => notify(message(err)))
   }
 
+  function openDetail(next: Detail) {
+    returnFocus.current = document.activeElement as HTMLElement
+    dwell.cancel()
+    setManual(true)
+    setDetail(next)
+    if (native) void invoke('window_engage').catch(() => setInputWarning(true))
+    requestAnimationFrame(() => island.current?.querySelector<HTMLElement>('[data-detail-back]')?.focus())
+  }
+
+  function back() {
+    if (calendarEditing) island.current?.querySelector<HTMLButtonElement>('[data-close-editor]')?.click()
+    else if (weatherPicker) onWeatherPickerChange(false)
+    else setDetail(null)
+    const agentId = detail?.kind === 'agent' ? detail.id : null
+    requestAnimationFrame(() => {
+      const target = agentId ? island.current?.querySelector<HTMLElement>(`[data-agent="${CSS.escape(agentId)}"]`) : returnFocus.current
+      if (target?.isConnected && target.offsetWidth) target.focus()
+      else document.getElementById('tab-' + latest.current.selected)?.focus()
+      returnFocus.current = null
+    })
+  }
+
   function onKeyDown(event: KeyboardEvent<HTMLElement>) {
-    if (event.key === 'Escape' && !event.nativeEvent.isComposing && layout !== 'compact') {
-      collapse()
+    if (event.nativeEvent.isComposing || event.defaultPrevented) return
+    if (event.key === 'Escape' && layout !== 'compact' && !calendarRequesting && !picking) {
+      event.preventDefault()
+      if (locked) back()
+      else collapse()
+    }
+    if (event.key !== 'Tab') return
+    const controls = Array.from(island.current?.querySelectorAll<HTMLElement>(
+      'button, input, select, textarea, a[href], [tabindex]') ?? [])
+      .filter(node => node.tabIndex >= 0 && !node.matches(':disabled') && !node.closest('[inert], [hidden]') && node.offsetWidth)
+    if (controls.length === 0) return
+    const index = controls.indexOf(document.activeElement as HTMLElement)
+    if (index < 0 || (event.shiftKey ? index === 0 : index === controls.length - 1)) {
+      event.preventDefault()
+      controls[event.shiftKey ? controls.length - 1 : 0]?.focus()
     }
   }
 
@@ -509,7 +617,7 @@ export function App() {
   const wheelPager = useMemo(() => createWheelPager(delta => latestWheel.current(delta)), [])
 
   function hasScrollableRoom(target: EventTarget | null, dx: number, dy: number): boolean {
-    let node = target instanceof HTMLElement ? target : null
+    let node = target instanceof HTMLElement ? target : target instanceof Element ? target.parentElement : null
     const vertical = Math.abs(dy) >= Math.abs(dx)
     while (node && node !== island.current) {
       if (vertical && node.scrollHeight > node.clientHeight + 2) {
@@ -532,18 +640,31 @@ export function App() {
     return false
   }
 
-  function onWheel(event: WheelEvent<HTMLDivElement>) {
-    if (!expanded || modalBusy || picking || dragging) return
-    if (hasScrollableRoom(event.target, event.deltaX, event.deltaY)) return
-    const moved = wheelPager(event.deltaX, event.deltaY, event.deltaMode)
-    if (moved !== 0) event.preventDefault()
-  }
+  useEffect(() => {
+    const element = island.current
+    if (!element || !expanded || busy) return
+    let scrollingUntil = 0
+    function onWheel(event: WheelEvent) {
+      if (event.ctrlKey) return
+      const now = performance.now()
+      // Keep an inner scroll's inertia on that list even after reaching its edge.
+      if ((event.deltaMode === 0 && now < scrollingUntil) ||
+          hasScrollableRoom(event.target, event.deltaX, event.deltaY)) {
+        scrollingUntil = now + WHEEL_GAP_MS
+        return
+      }
+      if (event.cancelable) event.preventDefault()
+      wheelPager(event.deltaX, event.deltaY, event.deltaMode)
+    }
+    element.addEventListener('wheel', onWheel, { passive: false })
+    return () => element.removeEventListener('wheel', onWheel)
+  }, [expanded, busy, wheelPager])
 
   function onTabKey(event: KeyboardEvent<HTMLButtonElement>, index: number) {
-    const offset = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0
-    if (offset === 0) return
+    const target = tabTarget(event.key, index, cards.length)
+    if (target === null) return
     event.preventDefault()
-    const card = cards[(index + offset + cards.length) % cards.length]
+    const card = cards[target]
     if (card) {
       selectCard(card.id)
       document.getElementById(`tab-${card.id}`)?.focus()
@@ -551,6 +672,12 @@ export function App() {
   }
 
   const context: CardsContext = {
+    detail, openDetail, monitor, notices,
+    go: agent => {
+      setDetail(null)
+      if (agent && prefs.enabledCards.agents) selectCard('agents')
+      else openSettingsTab(agent ? 'pages' : 'updates')
+    },
     media,
     weather,
     calendar,
@@ -574,14 +701,13 @@ export function App() {
     },
   }
 
-  const resolvedLocale = resolveLocale(prefs.locale, typeof navigator !== 'undefined' ? navigator.language : 'zh-CN')
-  const t = createTranslator(resolvedLocale)
   const cardTitleKeys: Record<IslandCardId, TranslationKey> = {
     media: 'app.card.media',
     shelf: 'app.card.shelf',
     weather: 'app.card.weather',
     calendar: 'app.card.calendar',
     clipboard: 'app.card.clipboard',
+    notifications: 'app.card.notifications', monitor: 'app.card.monitor',
     agents: 'app.card.agents',
   }
   const platformLabelKeys: Record<Mode, TranslationKey> = {
@@ -592,34 +718,39 @@ export function App() {
     floating_window: 'app.platform.floatingWindow',
   }
 
-  const codexAgent = agents.data?.agents.find(a => a.id === 'codex')
-  const activeAgentCount = agents.data?.agents.filter(a => a.status === 'active').length ?? 0
-
+  const quota = low?.quota ?? activeAgent?.primaryQuota ?? pinnedAgent?.primaryQuota
+  const live = visible && pageVisible && !indicator && state !== 'silent'
   return <I18nProvider mode={prefs.locale}><main className="anchor" data-mode={mode} data-native={native}
-    data-theme={resolvedTheme}
+    data-theme={resolvedTheme} data-screen={screen} data-state={state} data-live={live}
     data-notch={notchWidth > 0} data-wide-notch={notchWidth > 160}
     style={{ '--accent': media.accent } as CSSProperties} onKeyDown={onKeyDown}>
     <Ear side="left" />
-    <div className={`island ${capsule}`} ref={island} onWheel={onWheel}
-      onPointerEnter={() => handlePointer('enter')} onPointerLeave={() => handlePointer('leave')}>
-      <div className="compact-view">
+    <div className="hit-buffer" onPointerEnter={() => handlePointer('enter')} onPointerLeave={() => handlePointer('leave')}>
+      <div className={`island ${capsule}`} ref={island}>
+      <div className="compact-view" aria-hidden={layout !== 'compact'} inert={layout !== 'compact'}>
         <button ref={compact} className="compact-expand" tabIndex={layout === 'compact' ? 0 : -1}
           aria-hidden={layout !== 'compact'} disabled={passthrough && layout === 'compact'} aria-label={t('app.expand')}
           title={t(platformLabelKeys[mode])} onClick={() => {
-            if (!passthrough) expand(selected, prefs.trigger === 'click')
+            if (!passthrough) expand(selected, true)
           }}>
-          {indicator ? <span className="indicator-dots" /> : prefs.compactDisplay === 'weather' && weather.data ? <>
-            <span className="mini-cover"><Icon name={weather.data.code <= 1 ? 'sun' : 'weather'} size={14} /></span>
-            <span className="compact-metric">{formatTemp(weather.data.tempC, prefs.weatherUnit)}</span>
-          </> : prefs.compactDisplay === 'agents' ? <>
-            <span className="mini-cover"><Icon name="agents" size={14} /></span>
-            <span className="compact-metric">
-              {codexAgent?.primaryQuota ? `${Math.round(codexAgent.primaryQuota.remainingPercent)}%` : t('app.compact.agentsActive', { count: activeAgentCount })}
-            </span>
-          </> : <>
+          {indicator ? <span className="indicator-dots" /> : state === 'silent' ? <>
+            <i className="silent-dot" /><span className="silent-brand">OmniIsland</span>
+          </> : activity === 'media' ? <>
             {media.artwork ? <img className="mini-cover" src={media.artwork} alt="" /> :
               <span className="mini-cover"><Icon name="music" size={14} /></span>}
-            <Equalizer playing={media.session?.playing ?? false} />
+            <Equalizer playing={live} />
+          </> : activity === 'weather' && pinnedWeather ? <>
+            <Icon name={pinnedWeather.code <= 1 ? 'sun' : 'weather'} />
+            <span className="compact-metric">{formatTemp(pinnedWeather.tempC, prefs.weatherUnit)}</span>
+          </> : activity === 'load' ? <>
+            <LoadIcon /><span className="compact-metric">{Math.round(Math.max(monitor.sample?.cpu ?? 0, monitor.sample?.memory ?? 0))}%</span>
+          </> : activity === 'agent' || low ? <>
+            <Icon name="agents" /><span className="compact-metric">
+              <i className={quota && quota.remainingPercent <= 15 ? 'agent-dot critical' : 'agent-dot active'} />
+              {quota ? Math.round(quota.remainingPercent) + '%' : t('desk.activity')}
+            </span>
+          </> : <>
+            <Icon name="bell" /><span className="compact-metric">{notices.unread || ''}</span>
           </>}
         </button>
         {hasUpdateBadge && !indicator && <button className="compact-gear-btn"
@@ -632,19 +763,21 @@ export function App() {
       </div>
 
       <button className={`hud-view ${hud.signal ? 'system-hud' : ''}`} tabIndex={layout === 'hud' ? 0 : -1}
-        aria-hidden={layout !== 'hud'}
+        inert={layout !== 'hud'} aria-hidden={layout !== 'hud'}
         aria-label={hud.signal ? t('app.hud.dismissPercent', { text: hud.text, percent: hud.signal.percent }) : t('app.hud.dismiss', { text: hud.text })}
         title={hud.text}
-        onClick={() => change(returnTo.current)}>
-        <span className="hud-icon"><Icon name={hud.signal?.icon ?? 'check'} size={16} /></span>
+        onClick={() => hud.warning && prefs.enabledCards.notifications ? expand('notifications', true) : change(returnTo.current)}>
+        <span className="hud-icon"><Icon name={hud.signal?.icon ?? (hud.warning ? 'bell' : 'check')} size={16} /></span>
         <span className="hud-label" role="status">{hud.text}</span>
         {hud.signal && <span className="hud-percent">{hud.signal.percent}%</span>}
-        <span className="hud-track" aria-hidden="true"><span key={hud.serial} style={hud.signal ? { width: `${hud.signal.percent}%` } : undefined} /></span>
+        <span className="hud-track" aria-hidden="true"><span key={hud.serial} style={hud.signal ? { width: `${Math.min(hud.signal.percent, 100)}%` } : undefined} /></span>
       </button>
 
-      <div className="expanded-view" inert={!expanded}>
+      <div className="expanded-view" inert={!expanded} aria-hidden={!expanded}>
         <div className="exp-top-nav">
-          <div className="card-tabs" role="tablist" aria-label={t('app.tabs.label')}>
+          {locked && <button className="back-btn" onClick={back} data-detail-back>
+            <Icon name="back" size={14} />{t('desk.back')}</button>}
+          <div hidden={locked} className="card-tabs" role="tablist" aria-label={t('app.tabs.label')}>
             {cards.map((card, index) => {
               const cardTitle = t(cardTitleKeys[card.id])
               return <button className="top-icon-btn" key={card.id}
@@ -653,10 +786,16 @@ export function App() {
                 tabIndex={selected === card.id ? 0 : -1} onKeyDown={event => onTabKey(event, index)}
                 onClick={() => selectCard(card.id)}>
                 <Icon name={card.icon} />
+                {selected === card.id && <span>{cardTitle}</span>}
+                {card.id === 'notifications' && notices.unread > 0 && <i className="update-dot" />}
               </button>
             })}
           </div>
-          <div className="window-controls">
+          {hud.text && (!locked || (!hud.signal && !hud.warning)) && <span className="inline-hud" role="status">
+            <Icon name={hud.signal?.icon ?? 'check'} size={13} />{hud.text} {hud.signal && hud.signal.percent + '%'}
+          </span>}
+          <div className="window-controls" hidden={locked}>
+            <button className="top-icon-btn" aria-label={t('desk.collapse')} onClick={collapse}><Icon name="up" /></button>
             <button className="top-icon-btn gear-btn"
               title={hasUpdateBadge ? t('update.badge.found') : t('app.settings.title')}
               aria-label={hasUpdateBadge ? t('update.badge.found') : t('app.settings.title')}
@@ -669,6 +808,7 @@ export function App() {
         <div className="card-stage">
           {mountedCards.map(card => <section
             key={card.id} id={`panel-${card.id}`} className="card-pane" role="tabpanel"
+            aria-hidden={selected !== card.id} inert={selected !== card.id}
             aria-labelledby={`tab-${card.id}`} hidden={selected !== card.id || card.id === 'calendar' && !calendarEnabled}>
             {card.render(context, expanded && selected === card.id && (card.id !== 'calendar' || calendarEnabled))}
           </section>)}
@@ -676,6 +816,7 @@ export function App() {
         {(mode === 'floating_window' || inputWarning) && native &&
           <div className="platform-note">{inputWarning ? t('app.platform.degraded') : t(platformLabelKeys[mode])}</div>}
       </div>
+    </div>
     </div>
     <Ear side="right" />
   </main></I18nProvider>

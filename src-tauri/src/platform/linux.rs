@@ -178,6 +178,9 @@ fn session(bus: &Connection, id: &str) -> zbus::Result<Option<Session>> {
             .get("mpris:length")
             .and_then(|value| i64::try_from(value).ok())
             .map(micros),
+        seek: can_control
+            && proxy.get_property("CanSeek").unwrap_or(false)
+            && metadata.contains_key("mpris:trackid"),
         previous: can_control && proxy.get_property("CanGoPrevious").unwrap_or(false),
         toggle: can_control
             && proxy
@@ -239,6 +242,24 @@ pub fn media_control(id: &str, action: Control) -> Result<(), String> {
     player(&bus, id)
         .and_then(|proxy| proxy.call::<_, _, ()>(method, &()))
         .map_err(|_| "播放器未执行该操作".into())
+}
+
+pub fn media_seek(id: &str, seconds: f64) -> Result<(), String> {
+    if !id.starts_with(PREFIX) {
+        return Err("无效的 MPRIS 播放器".into());
+    }
+    let bus = connect()?;
+    let proxy = player(&bus, id).map_err(|_| "播放器已关闭")?;
+    let metadata = proxy
+        .get_property::<HashMap<String, OwnedValue>>("Metadata")
+        .map_err(|_| "无曲目")?;
+    let track = metadata
+        .get("mpris:trackid")
+        .and_then(|v| <&zbus::zvariant::ObjectPath>::try_from(v).ok())
+        .ok_or("无曲目")?;
+    proxy
+        .call::<_, _, ()>("SetPosition", &(track, (seconds * 1_000_000.) as i64))
+        .map_err(|_| "播放器无法跳转".into())
 }
 
 pub fn media_artwork(id: &str) -> Option<Vec<u8>> {

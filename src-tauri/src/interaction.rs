@@ -70,6 +70,7 @@ pub struct State {
     prefs: Preferences,
     expanded: bool,
     busy: bool,
+    detail: bool,
     engaged: bool,
     auto_hidden: bool,
     ready: bool,
@@ -204,6 +205,7 @@ pub fn window_interaction(
     prefs: Preferences,
     expanded: bool,
     busy: bool,
+    detail: Option<bool>,
 ) -> Result<(), String> {
     dispatch(&window, move |window| {
         let overlay = window.state::<Overlay>();
@@ -215,6 +217,7 @@ pub fn window_interaction(
             state.prefs = prefs;
             state.expanded = expanded;
             state.busy = busy;
+            state.detail = detail.unwrap_or(false);
         }
         apply_shape(window);
         poll(window);
@@ -252,7 +255,7 @@ pub fn engage(window: &WebviewWindow) {
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         if let Some(front) = front.filter(|front| !front.own) {
-            state.last_target = Some(front.id);
+            state.last_target = (front.id != 0).then_some(front.id);
         }
         state.engaged = true;
         state.expanded = true;
@@ -326,7 +329,12 @@ pub fn toggle(window: &WebviewWindow) {
             .interaction
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        if state.busy {
+        if state.detail && !state.manual_hidden {
+            drop(state);
+            let _ = window.emit("island-back", ());
+            return;
+        }
+        if state.busy && !state.manual_hidden {
             return;
         }
         state.expanded && !state.manual_hidden
@@ -379,7 +387,7 @@ fn poll(window: &WebviewWindow) {
         {
             state.last_sample = Some(Instant::now());
             let follow = !state.expanded;
-            let busy = state.busy;
+            let busy = state.busy && !state.detail;
             drop(state);
             if !busy && overlay.mode != platform::Mode::FloatingWindow {
                 if let Some(notch) = platform::refresh_display(window, follow) {
@@ -399,7 +407,7 @@ fn poll(window: &WebviewWindow) {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             if let Some(front) = front.filter(|front| !front.own) {
-                state.last_target = Some(front.id);
+                state.last_target = (front.id != 0).then_some(front.id);
                 if state.presentation != front.presentation {
                     state.presentation = front.presentation;
                     presentation = Some(front.presentation);

@@ -10,6 +10,7 @@ pub struct Session {
     pub playing: bool,
     pub seconds: Option<f64>,
     pub duration: Option<f64>,
+    pub seek: bool,
     pub previous: bool,
     pub toggle: bool,
     pub next: bool,
@@ -33,6 +34,16 @@ pub async fn media_snapshot() -> Result<Option<Session>, String> {
 #[tauri::command]
 pub async fn media_control(id: String, action: Control) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || crate::platform::media_control(&id, action))
+        .await
+        .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn media_seek(id: String, seconds: f64) -> Result<(), String> {
+    if !seconds.is_finite() || !(0.0..=i32::MAX as f64).contains(&seconds) {
+        return Err("Invalid playback position".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || crate::platform::media_seek(&id, seconds))
         .await
         .map_err(|error| error.to_string())?
 }

@@ -74,7 +74,7 @@ describe('hover, preferences, theme, and update badge policy', () => {
       cardOrder: ['weather', 'media', 'calendar', 'agents'],
       enabledCards: { ...initialPreferences.enabledCards, clipboard: false },
     }))
-    expect(visibleCardIds(custom)).toEqual(['weather', 'media', 'calendar', 'agents', 'shelf'])
+    expect(visibleCardIds(custom)).toEqual(['weather', 'media', 'calendar', 'agents', 'shelf', 'notifications', 'monitor'])
     expect(custom.weatherCities).toEqual(['', '上海', '北京'])
     expect(resolveTheme(custom.theme, true)).toBe('light')
     expect(resolveTheme('system', false)).toBe('light')
@@ -84,7 +84,7 @@ describe('hover, preferences, theme, and update badge policy', () => {
 
   it('never allows all cards to be disabled simultaneously', () => {
     const parsed = parsePreferences(JSON.stringify({
-      enabledCards: { media: false, shelf: false, weather: false, calendar: false, clipboard: false, agents: false },
+      enabledCards: { media: false, shelf: false, weather: false, calendar: false, clipboard: false, agents: false, notifications: false, monitor: false },
     }))
     expect(parsed.enabledCards.media).toBe(true)
     expect(visibleCardIds(parsed)).toEqual(['media'])

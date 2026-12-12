@@ -34,6 +34,7 @@ const cardIcons: Record<IslandCardId, IconName> = {
   weather: 'weather',
   calendar: 'calendar',
   clipboard: 'clipboard',
+  notifications: 'bell', monitor: 'pulse',
   agents: 'agents',
 }
 
@@ -43,6 +44,7 @@ const cardTitleKeys: Record<IslandCardId, TranslationKey> = {
   weather: 'settings.cards.weather.title',
   calendar: 'app.card.calendar',
   clipboard: 'settings.cards.clipboard.title',
+  notifications: 'app.card.notifications', monitor: 'app.card.monitor',
   agents: 'app.card.agents',
 }
 
@@ -52,6 +54,7 @@ const cardDescKeys: Record<IslandCardId, TranslationKey> = {
   weather: 'settings.cards.weather.desc',
   calendar: 'settings.cards.calendar.desc',
   clipboard: 'settings.cards.clipboard.desc',
+  notifications: 'notice.desc', monitor: 'monitor.desc',
   agents: 'settings.cards.agents.desc',
 }
 

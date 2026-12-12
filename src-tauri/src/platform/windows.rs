@@ -208,6 +208,7 @@ fn snapshot() -> WinResult<Option<Session>> {
         playing,
         seconds,
         duration,
+        seek: controls.IsPlaybackPositionEnabled()?,
         previous: controls.IsPreviousEnabled()?,
         toggle: controls.IsPlayPauseToggleEnabled()?
             || if playing {
@@ -249,6 +250,31 @@ pub fn media_control(id: &str, action: Control) -> Result<(), String> {
     match control() {
         Ok(true) => Ok(()),
         _ => Err("播放器未执行该操作，或会话已切换".into()),
+    }
+}
+
+pub fn media_seek(id: &str, seconds: f64) -> Result<(), String> {
+    let seek = || -> WinResult<bool> {
+        let _runtime = Runtime::enter()?;
+        let Some(player) = current()? else {
+            return Ok(false);
+        };
+        if player.SourceAppUserModelId()?.to_string() != id
+            || !player
+                .GetPlaybackInfo()?
+                .Controls()?
+                .IsPlaybackPositionEnabled()?
+        {
+            return Ok(false);
+        }
+        let start = player.GetTimelineProperties()?.StartTime()?.Duration;
+        player
+            .TryChangePlaybackPositionAsync(start.saturating_add((seconds * 10_000_000.) as i64))?
+            .join()
+    };
+    match seek() {
+        Ok(true) => Ok(()),
+        _ => Err("播放器无法跳转".into()),
     }
 }
 
@@ -302,6 +328,19 @@ fn endpoint(devices: &IMMDeviceEnumerator) -> WinResult<(String, Hud)> {
         } else {
             percent(volume.GetMasterVolumeLevelScalar()?).ok_or_else(windows::core::Error::empty)?
         };
+        use windows::Win32::Media::Audio::{
+            DigitalAudioDisplayDevice, Headphones, Headset, PKEY_AudioEndpoint_FormFactor,
+        };
+        let form = device
+            .OpenPropertyStore(STGM_READ)
+            .and_then(|store| store.GetValue(&PKEY_AudioEndpoint_FormFactor))
+            .and_then(|value| u32::try_from(&value))
+            .ok();
+        let icon = match form {
+            Some(f) if f == Headphones.0 as u32 || f == Headset.0 as u32 => Icon::Headphones,
+            Some(f) if f == DigitalAudioDisplayDevice.0 as u32 => Icon::Display,
+            _ => Icon::Speaker,
+        };
         let ptr = device.GetId()?;
         let id = ptr.to_string();
         CoTaskMemFree(Some(ptr.0.cast()));
@@ -310,7 +349,7 @@ fn endpoint(devices: &IMMDeviceEnumerator) -> WinResult<(String, Hud)> {
             Hud {
                 percent: value,
                 label: if muted { "静音" } else { "音量" },
-                icon: Icon::Speaker,
+                icon,
             },
         ))
     }

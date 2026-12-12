@@ -211,7 +211,7 @@ export function CalendarCard({ active, notify, onEditingChange }: {
       {draft ? <div className="cal-editor">
         <div className="cal-editor-head">
           <strong>{draft.id ? t('calendar.editor.edit') : t('calendar.editor.new')}</strong>
-          <button className="icon-btn" onClick={() => setDraft(null)} title={t('calendar.editor.cancel')}>
+          <button data-close-editor disabled={saving} className="icon-btn" onClick={() => setDraft(null)} title={t('calendar.editor.cancel')}>
             <Icon name="close" size={13} />
           </button>
         </div>

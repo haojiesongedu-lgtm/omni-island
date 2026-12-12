@@ -5,6 +5,7 @@ mod calendar;
 mod clipboard;
 mod interaction;
 mod media;
+mod monitor;
 mod platform;
 mod weather;
 
@@ -413,8 +414,10 @@ fn main() {
             interaction::window_engage,
             interaction::window_release,
             interaction::configure_shortcut,
+            monitor::monitor_sample,
             media::media_snapshot,
             media::media_control,
+            media::media_seek,
             media::media_artwork,
             clipboard::clipboard_status,
             clipboard::clipboard_recording,

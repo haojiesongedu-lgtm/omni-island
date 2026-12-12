@@ -27,9 +27,8 @@ export function useAgentsUsage(active: boolean) {
   }, [refresh])
 
   useEffect(() => {
-    if (!active) return
-    void refresh()
-    const timer = window.setInterval(() => void refresh(), 30_000)
+    if (active) void refresh()
+    const timer = window.setInterval(() => void refresh(), active ? 30_000 : 120_000)
     return () => window.clearInterval(timer)
   }, [active, refresh])
 
@@ -57,20 +56,40 @@ function quotaBarClass(remainingPercent: number) {
   return ''
 }
 
-export function AgentsCard({ usage }: { usage: ReturnType<typeof useAgentsUsage> }) {
+export function AgentsCard({ usage, id, onOpen }: { usage: ReturnType<typeof useAgentsUsage>; id?: string; onOpen: (id: string) => void }) {
   const { data, loading, refresh } = usage
   const { locale, t } = useI18n()
+
+  const [page, setPage] = useState(0)
+  const pages = Math.ceil((data?.agents.length ?? 0) / 4)
+  const detail = data?.agents.find(a => a.id === id)
+  if (detail) return <div className="reading detail-content">
+    <strong className="agent-name"><i className={`agent-dot ${detail.status}`} />{detail.name}</strong>
+    {[detail.primaryQuota, detail.secondaryQuota].map(quota => quota && <div className="quota-row" key={quota.label}>
+      <div className="quota-meta"><span>{formatQuotaLabel(quota.label, locale)} · {formatResetLabel(quota.resetLabel, locale)}</span>
+        <b>{t('agents.quota.remaining', { percent: Math.round(quota.remainingPercent) })}</b></div>
+      <div className="quota-bar"><span className={quotaBarClass(quota.remainingPercent)} style={{ width: quota.remainingPercent + '%' }} /></div>
+    </div>)}
+    {!detail.primaryQuota && !detail.secondaryQuota && <span>{t('agents.quota.unknown')}</span>}
+    <div className="reading-line"><span>{t('desk.sessions')}</span><b>{detail.todaySessions?.toLocaleString(locale) ?? '—'}</b></div>
+    <div className="reading-line"><span>{t(detail.id === 'codex' ? 'desk.dayTokens' : 'desk.tokens')}</span>
+      <b>{detail.totalTokens?.toLocaleString(locale) ?? '—'}</b></div>
+    <small>{t('desk.source')} · {detail.id === 'codex' ? '$CODEX_HOME/sessions · ~/.codex/sessions'
+      : detail.id === 'claude' ? '~/.claude/stats-cache.json · ~/.claude/projects' : t('desk.detect')}</small>
+  </div>
 
   return <div className="agents-pane">
     <div className="agents-toolbar">
       <span>{t('agents.toolbar')}</span>
+      {pages > 1 && <button className="agent-page" onClick={() => setPage((page + 1) % pages)}
+        aria-label={t('agents.nextPage')}>{page + 1} / {pages} ›</button>}
       <button className="icon-btn" title={t('agents.refresh')} aria-label={t('agents.refresh')} onClick={() => void refresh()}>
         <Icon name="refresh" size={14} />
       </button>
     </div>
     {!data ? <p className="empty-note">{loading ? t('agents.empty.scanning') : t('agents.empty.none')}</p> :
       <div className="agents-grid">
-        {data.agents.map(agent => <div className={`agent-tile ${agent.status}`} key={agent.id}>
+        {data.agents.slice(page * 4, page * 4 + 4).map(agent => <button data-agent={agent.id} onClick={() => onOpen(agent.id)} className={`agent-tile ${agent.status}`} key={agent.id}>
           <div className="agent-tile-head">
             <span className="agent-name">
               <i className={`agent-dot ${agent.status}`} />
@@ -86,10 +105,9 @@ export function AgentsCard({ usage }: { usage: ReturnType<typeof useAgentsUsage>
                     : t('agents.status.notInstalled')}
             </span>
           </div>
-          <p className="agent-summary" title={agent.summary}>{agent.summary}</p>
-          {agent.installed && !agent.primaryQuota && !agent.secondaryQuota &&
-            <p className="agent-summary">{t('agents.quota.unknown')}</p>}
-          {[agent.primaryQuota, agent.secondaryQuota].map(quota => {
+          {!agent.primaryQuota && !agent.secondaryQuota &&
+            <span className="agent-summary">{t('agents.quota.unknown')} · {t('desk.sessions')} {agent.todaySessions ?? '—'}</span>}
+          {[agent.primaryQuota ?? agent.secondaryQuota].map(quota => {
             if (!quota) return null
             const label = formatQuotaLabel(quota.label, locale)
             const reset = formatResetLabel(quota.resetLabel, locale)
@@ -105,7 +123,7 @@ export function AgentsCard({ usage }: { usage: ReturnType<typeof useAgentsUsage>
               </div>
             </div>
           })}
-        </div>)}
+        </button>)}
       </div>}
   </div>
 }
