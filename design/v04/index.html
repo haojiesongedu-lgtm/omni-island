@@ -1,0 +1,928 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OmniIsland v0.4.0 — 五态交互设计可点击原型</title>
+  <style>
+    :root, :root[data-theme="dark"] {
+      color-scheme: dark;
+      --island-bg: #000000;
+      --surface: rgba(255, 255, 255, 0.08);
+      --surface-hover: rgba(255, 255, 255, 0.15);
+      --border: rgba(255, 255, 255, 0.11);
+      --text: #ffffff;
+      --secondary: rgba(255, 255, 255, 0.68);
+      --muted: rgba(255, 255, 255, 0.46);
+      --focus-ring: #38bdf8;
+      --blue: #38bdf8;
+      --ok: #4ade80;
+      --warn: #fbbf24;
+      --danger: #f87171;
+      --accent: #e86f4a;
+      --float-shadow: 0 18px 46px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(255, 255, 255, 0.12);
+      --desktop-bg: radial-gradient(circle at 22% 18%, #1f2937 0%, #0f172a 46%, #09090b 100%);
+      --menubar-bg: rgba(10, 10, 14, 0.56);
+      --menubar-text: rgba(255, 255, 255, 0.88);
+      --dock-bg: rgba(18, 18, 22, 0.88);
+    }
+
+    :root[data-theme="light"] {
+      color-scheme: light;
+      --island-bg: #ffffff;
+      --surface: rgba(9, 9, 11, 0.055);
+      --surface-hover: rgba(9, 9, 11, 0.105);
+      --border: rgba(9, 9, 11, 0.10);
+      --text: #09090b;
+      --secondary: rgba(9, 9, 11, 0.66);
+      --muted: rgba(9, 9, 11, 0.46);
+      --focus-ring: #0284c7;
+      --blue: #0284c7;
+      --ok: #16a34a;
+      --warn: #d97706;
+      --danger: #dc2626;
+      --accent: #d95d39;
+      --float-shadow: 0 16px 40px rgba(15, 23, 42, 0.16), 0 0 0 1px rgba(15, 23, 42, 0.10);
+      --desktop-bg: radial-gradient(circle at 20% 20%, #e2e8f0 0%, #cbd5e1 48%, #94a3b8 100%);
+      --menubar-bg: rgba(255, 255, 255, 0.68);
+      --menubar-text: rgba(9, 9, 11, 0.86);
+      --dock-bg: rgba(255, 255, 255, 0.90);
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    [hidden] { display: none !important; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", sans-serif;
+      background: var(--desktop-bg);
+      color: var(--text);
+      min-height: 100vh;
+      overflow: hidden;
+      user-select: none;
+    }
+
+    button {
+      font: inherit;
+      color: inherit;
+      background: none;
+      border: 0;
+      cursor: pointer;
+    }
+    button:focus-visible, [tabindex]:focus-visible {
+      outline: 2px solid var(--focus-ring);
+      outline-offset: 2px;
+    }
+
+    /* Simulated Desktop Stage */
+    .stage {
+      position: relative;
+      width: 100vw;
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+
+    .menubar {
+      position: absolute;
+      top: 0; left: 0; right: 0;
+      height: 32px;
+      padding: 0 18px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 500;
+      background: var(--menubar-bg);
+      color: var(--menubar-text);
+      backdrop-filter: blur(18px);
+      z-index: 1;
+    }
+    .stage[data-platform="float_pill"] .menubar { display: none; }
+    .menubar-left, .menubar-right { display: flex; align-items: center; gap: 14px; }
+
+    /* Island Anchor & Scaling */
+    .island-anchor {
+      position: relative;
+      z-index: 10;
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      transform-origin: top center;
+      transition: padding-top 220ms cubic-bezier(0.22, 1, 0.36, 1), transform 200ms ease;
+    }
+    .stage[data-platform="float_pill"] .island-anchor { padding-top: 10px; }
+
+    .ear {
+      width: 14px;
+      height: 14px;
+      flex-shrink: 0;
+      fill: var(--island-bg);
+      transition: opacity 180ms ease;
+    }
+    .stage[data-platform="float_pill"] .ear { display: none; }
+
+    /* Main Island Shell */
+    .island {
+      position: relative;
+      background: var(--island-bg);
+      color: var(--text);
+      overflow: hidden;
+      transition:
+        width 260ms cubic-bezier(0.22, 1, 0.36, 1),
+        height 260ms cubic-bezier(0.22, 1, 0.36, 1),
+        border-radius 240ms cubic-bezier(0.22, 1, 0.36, 1),
+        box-shadow 220ms ease;
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+    }
+    .stage[data-platform="float_pill"] .island {
+      box-shadow: var(--float-shadow);
+    }
+    :root[data-theme="light"] .island {
+      box-shadow: 0 12px 32px rgba(15, 23, 42, 0.16), 0 0 0 1px rgba(15, 23, 42, 0.08);
+    }
+
+    /* 5-State Geometry Matrix */
+    /* 1. Silent */
+    .island[data-state="silent"] { width: 196px; height: 34px; border-radius: 0 0 18px 18px; }
+    .stage[data-platform="mac_external"] .island[data-state="silent"] { width: 144px; height: 32px; }
+    .stage[data-platform="float_pill"] .island[data-state="silent"] { width: 144px; height: 32px; border-radius: 999px; }
+
+    /* 2. Live Activity */
+    .island[data-state="activity"] { width: 292px; height: 36px; border-radius: 0 0 20px 20px; }
+    .stage[data-platform="mac_external"] .island[data-state="activity"] { width: 256px; height: 36px; }
+    .stage[data-platform="float_pill"] .island[data-state="activity"] { width: 264px; height: 36px; border-radius: 999px; }
+
+    /* 3. Transient HUD */
+    .island[data-state="hud"] { width: 336px; height: 48px; border-radius: 0 0 22px 22px; }
+    .stage[data-platform="mac_external"] .island[data-state="hud"] { width: 312px; height: 48px; }
+    .stage[data-platform="float_pill"] .island[data-state="hud"] { width: 320px; height: 48px; border-radius: 24px; }
+
+    /* 4. Expanded Dual-Column */
+    .island[data-state="expanded"] { width: min(692px, calc(100vw - 24px)); height: 268px; border-radius: 0 0 28px 28px; }
+    .stage[data-platform="mac_external"] .island[data-state="expanded"] { width: min(684px, calc(100vw - 24px)); height: 264px; }
+    .stage[data-platform="float_pill"] .island[data-state="expanded"] { width: min(684px, calc(100vw - 24px)); height: 264px; border-radius: 26px; }
+
+    /* 5. Detail / Focus */
+    .island[data-state="detail"] { width: min(692px, calc(100vw - 24px)); height: 316px; border-radius: 0 0 28px 28px; }
+    .stage[data-platform="mac_external"] .island[data-state="detail"] { width: min(684px, calc(100vw - 24px)); height: 312px; }
+    .stage[data-platform="float_pill"] .island[data-state="detail"] { width: min(684px, calc(100vw - 24px)); height: 312px; border-radius: 26px; }
+
+    /* State Views */
+    .view { position: absolute; inset: 0; opacity: 0; pointer-events: none; transition: opacity 150ms ease; }
+    .view.active { opacity: 1; pointer-events: auto; }
+
+    /* 1. Silent View */
+    .silent-btn {
+      width: 100%; height: 100%;
+      display: flex; align-items: center; justify-content: center; gap: 7px;
+      font-size: 11px; color: var(--muted);
+    }
+    .silent-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); opacity: 0.55; }
+    .notch-camera {
+      width: 10px; height: 10px; border-radius: 50%;
+      background: #141418; border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+    .stage:not([data-platform="mac_notch"]) .notch-camera { display: none; }
+
+    /* 2. Activity View */
+    .activity-bar {
+      width: 100%; height: 100%;
+      padding: 0 13px;
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    .act-side { display: flex; align-items: center; gap: 7px; font-size: 11.5px; font-weight: 600; }
+    .mini-art {
+      width: 18px; height: 18px; border-radius: 5px;
+      background: linear-gradient(135deg, #e86f4a, #7c3aed);
+      display: grid; place-items: center; font-size: 10px; color: #fff;
+    }
+    .eq { display: inline-flex; align-items: flex-end; gap: 2px; height: 12px; }
+    .eq i {
+      width: 2px; border-radius: 2px; background: var(--accent);
+      animation: eq 0.9s ease-in-out infinite alternate;
+    }
+    .eq i:nth-child(1) { height: 5px; animation-delay: 0s; }
+    .eq i:nth-child(2) { height: 11px; animation-delay: 0.2s; }
+    .eq i:nth-child(3) { height: 7px; animation-delay: 0.4s; }
+    .eq i:nth-child(4) { height: 10px; animation-delay: 0.15s; }
+    @keyframes eq { from { transform: scaleY(0.45); } to { transform: scaleY(1); } }
+    .act-pill {
+      display: inline-flex; align-items: center; gap: 5px;
+      font-size: 11px; font-variant-numeric: tabular-nums; color: var(--secondary);
+    }
+    .status-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); }
+    .status-dot.warn { background: var(--warn); }
+    .status-dot.danger { background: var(--danger); }
+    .status-dot.blue { background: var(--blue); }
+
+    /* 3. HUD View */
+    .hud-wrap {
+      width: 100%; height: 100%;
+      padding: 0 16px;
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    }
+    .hud-left { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .hud-icon {
+      width: 26px; height: 26px; border-radius: 8px;
+      background: var(--surface); display: grid; place-items: center; font-size: 13px; flex-shrink: 0;
+    }
+    .hud-text { min-width: 0; }
+    .hud-text strong { display: block; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .hud-text small { display: block; font-size: 10.5px; color: var(--muted); }
+    .hud-meter { width: 88px; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex-shrink: 0; }
+    .hud-meter span { font-size: 11px; font-weight: 650; font-variant-numeric: tabular-nums; }
+    .bar-track { width: 100%; height: 4px; border-radius: 99px; background: var(--surface-hover); overflow: hidden; }
+    .bar-fill { display: block; height: 100%; border-radius: inherit; background: var(--blue); transition: width 220ms ease; }
+    .bar-fill.ok { background: var(--ok); }
+    .bar-fill.warn { background: var(--warn); }
+    .bar-fill.danger { background: var(--danger); }
+
+    /* 4. Expanded Dual-Column View */
+    .expanded-wrap {
+      height: 100%; padding: 12px 16px 14px;
+      display: flex; flex-direction: column; gap: 10px;
+    }
+    .exp-top {
+      display: flex; align-items: center; justify-content: space-between; gap: 8px;
+      height: 28px;
+    }
+    .tabs { display: flex; align-items: center; gap: 4px; }
+    .tab-btn {
+      height: 28px; padding: 0 10px; border-radius: 8px;
+      font-size: 12px; font-weight: 550; color: var(--secondary);
+      display: inline-flex; align-items: center; gap: 6px;
+      transition: background 120ms ease, color 120ms ease;
+    }
+    .tab-btn:hover { background: var(--surface); color: var(--text); }
+    .tab-btn[aria-selected="true"] { background: var(--surface-hover); color: var(--text); font-weight: 650; }
+    .badge-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--blue); }
+
+    .top-actions { display: flex; align-items: center; gap: 6px; }
+    .icon-pill {
+      height: 26px; padding: 0 9px; border-radius: 8px;
+      background: var(--surface); font-size: 11.5px; color: var(--secondary);
+      display: inline-flex; align-items: center; gap: 5px;
+    }
+    .icon-pill:hover { background: var(--surface-hover); color: var(--text); }
+
+    .dual-col {
+      flex: 1; min-height: 0;
+      display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr); gap: 10px;
+    }
+    .card {
+      border-radius: 14px; background: var(--surface); border: 1px solid var(--border);
+      padding: 12px 14px; display: flex; flex-direction: column; justify-content: space-between;
+      min-height: 0;
+    }
+    .card-head { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; color: var(--secondary); }
+    .card-head strong { color: var(--text); font-size: 12.5px; }
+
+    /* Media Pane */
+    .media-body { display: flex; align-items: center; gap: 12px; }
+    .cover-lg {
+      width: 72px; height: 72px; border-radius: 12px; flex-shrink: 0;
+      background: linear-gradient(140deg, #e86f4a 0%, #9333ea 58%, #0ea5e9 100%);
+      display: grid; place-items: center; font-size: 24px; color: #fff;
+    }
+    .media-meta { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 6px; }
+    .media-meta h2 { font-size: 14px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .media-meta p { font-size: 11.5px; color: var(--secondary); }
+    .media-ctrls { display: flex; align-items: center; gap: 10px; margin-top: 2px; }
+    .ctrl-btn {
+      width: 28px; height: 28px; border-radius: 50%;
+      background: var(--surface-hover); display: grid; place-items: center; font-size: 12px;
+    }
+    .ctrl-btn.primary { background: var(--text); color: var(--island-bg); }
+
+    /* Companion / Agents Grid */
+    .agents-grid {
+      flex: 1; min-height: 0;
+      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;
+    }
+    .agent-tile {
+      border-radius: 12px; background: var(--surface); border: 1px solid var(--border);
+      padding: 10px 12px; text-align: left;
+      display: flex; flex-direction: column; justify-content: space-between; gap: 6px;
+      transition: background 120ms ease, border-color 120ms ease;
+    }
+    .agent-tile:hover { background: var(--surface-hover); }
+    .agent-top { display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 600; }
+    .agent-name { display: inline-flex; align-items: center; gap: 6px; }
+    .agent-tag { font-size: 10.5px; color: var(--muted); font-weight: 500; }
+    .quota-line { display: flex; flex-direction: column; gap: 4px; }
+    .quota-head { display: flex; justify-content: space-between; font-size: 10.5px; color: var(--muted); }
+    .quota-head strong { color: var(--text); font-variant-numeric: tabular-nums; }
+
+    /* Notifications List */
+    .notif-list { display: flex; flex-direction: column; gap: 6px; overflow-y: auto; }
+    .notif-row {
+      width: 100%; text-align: left; padding: 8px 10px; border-radius: 10px;
+      background: var(--surface); border: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    }
+    .notif-row:hover { background: var(--surface-hover); }
+    .notif-row strong { display: block; font-size: 12px; }
+    .notif-row small { display: block; font-size: 10.5px; color: var(--muted); margin-top: 2px; }
+
+    /* Monitor Grid */
+    .mon-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; flex: 1; }
+    .mon-tile {
+      border-radius: 12px; background: var(--surface); border: 1px solid var(--border);
+      padding: 10px 12px; display: flex; flex-direction: column; justify-content: space-between; text-align: left;
+    }
+    .mon-tile:hover { background: var(--surface-hover); }
+    .mon-val { font-size: 20px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -0.02em; }
+    .mon-sub { font-size: 10.5px; color: var(--muted); }
+
+    /* 5. Detail / Focus View */
+    .detail-wrap {
+      height: 100%; padding: 14px 18px 16px;
+      display: flex; flex-direction: column; gap: 12px;
+    }
+    .detail-head {
+      display: flex; align-items: center; justify-content: space-between;
+      padding-bottom: 10px; border-bottom: 1px solid var(--border);
+    }
+    .detail-crumb { display: flex; align-items: center; gap: 10px; }
+    .back-btn {
+      height: 28px; padding: 0 10px; border-radius: 8px;
+      background: var(--surface); font-size: 12px; font-weight: 550;
+      display: inline-flex; align-items: center; gap: 5px;
+    }
+    .back-btn:hover { background: var(--surface-hover); }
+    .lock-pill {
+      font-size: 10.5px; padding: 3px 8px; border-radius: 99px;
+      background: rgba(56, 189, 248, 0.14); color: var(--blue); font-weight: 550;
+    }
+    .detail-grid {
+      flex: 1; min-height: 0;
+      display: grid; grid-template-columns: 1.1fr 0.9fr; gap: 12px;
+    }
+    .kv-list { display: flex; flex-direction: column; gap: 8px; margin-top: 6px; }
+    .kv-row { display: flex; justify-content: space-between; font-size: 12px; padding-bottom: 6px; border-bottom: 1px solid var(--border); }
+    .kv-row:last-child { border-bottom: 0; padding-bottom: 0; }
+    .kv-row span { color: var(--secondary); }
+    .kv-row strong { font-variant-numeric: tabular-nums; }
+    .detail-actions { display: flex; gap: 8px; margin-top: 8px; }
+    .pill-action {
+      height: 30px; padding: 0 12px; border-radius: 8px; font-size: 12px; font-weight: 550;
+      background: var(--surface-hover); color: var(--text);
+    }
+    .pill-action.primary { background: var(--blue); color: #fff; }
+
+    /* Prototype Inspector Dock (Bottom of Screen) */
+    .inspector {
+      position: fixed;
+      bottom: 18px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: min(1040px, calc(100vw - 28px));
+      padding: 12px 16px;
+      border-radius: 16px;
+      background: var(--dock-bg);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(20px);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      z-index: 20;
+      box-shadow: 0 16px 40px rgba(0, 0, 0, 0.35);
+    }
+    .insp-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+    .insp-group { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+    .insp-label { font-size: 11px; color: var(--muted); margin-right: 4px; font-weight: 600; }
+    .chip {
+      height: 27px; padding: 0 10px; border-radius: 7px;
+      font-size: 11.5px; font-weight: 500; color: var(--secondary);
+      background: var(--surface); border: 1px solid transparent;
+    }
+    .chip:hover { background: var(--surface-hover); color: var(--text); }
+    .chip.active { background: var(--blue); color: #fff; font-weight: 600; }
+    .telemetry {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px; color: var(--secondary);
+      padding: 4px 9px; border-radius: 7px; background: var(--surface);
+    }
+
+    @media (max-width: 560px) {
+      .dual-col, .detail-grid, .agents-grid, .mon-grid { grid-template-columns: minmax(0, 1fr); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after { transition-duration: 120ms !important; animation: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <div class="stage" id="stage" data-platform="mac_notch">
+    <!-- Simulated macOS Menu Bar -->
+    <div class="menubar" aria-hidden="true">
+      <div class="menubar-left">
+        <strong></strong>
+        <span>OmniIsland</span>
+        <span>File</span>
+        <span>Window</span>
+      </div>
+      <div class="menubar-right">
+        <span>Wi-Fi</span>
+        <span>100%</span>
+        <span>Sat 21:45</span>
+      </div>
+    </div>
+
+    <!-- Live Interactive OmniIsland -->
+    <div class="island-anchor" id="anchor">
+      <svg class="ear" viewBox="0 0 14 14" aria-hidden="true"><path d="M0 0 H14 V14 C14 6.27 7.73 0 0 0 Z"/></svg>
+
+      <main class="island" id="island" data-state="expanded" aria-label="OmniIsland v0.4.0">
+        <!-- 1. Silent State -->
+        <section class="view" id="view-silent" aria-hidden="true">
+          <button class="silent-btn" id="btn-silent-expand" aria-label="展开 OmniIsland">
+            <span class="notch-camera" aria-hidden="true"></span>
+            <span class="silent-dot" aria-hidden="true"></span>
+            <span data-i18n="silent.label">OmniIsland</span>
+          </button>
+        </section>
+
+        <!-- 2. Live Activity State -->
+        <section class="view" id="view-activity" aria-hidden="true">
+          <div class="activity-bar">
+            <button class="act-side" id="btn-act-media" aria-label="展开媒体活动">
+              <span class="mini-art">♪</span>
+              <span class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+            </button>
+            <span class="notch-camera" aria-hidden="true"></span>
+            <button class="act-side" id="btn-act-agent" aria-label="查看 Codex 剩余额度">
+              <span class="act-pill">
+                <i class="status-dot"></i>
+                <strong>72%</strong>
+              </span>
+              <i class="status-dot blue" title="1 条未读通知"></i>
+            </button>
+          </div>
+        </section>
+
+        <!-- 3. Transient HUD State -->
+        <section class="view" id="view-hud" aria-hidden="true">
+          <button class="hud-wrap" id="btn-hud-dismiss" aria-label="点击查看或关闭瞬态提示">
+            <div class="hud-left">
+              <span class="hud-icon" id="hud-icon">⚡</span>
+              <div class="hud-text">
+                <strong id="hud-title">Codex 5h 额度剩余 14%</strong>
+                <small id="hud-sub">将于 01:30 重置 · 点击查看明细</small>
+              </div>
+            </div>
+            <div class="hud-meter">
+              <span id="hud-val">14%</span>
+              <div class="bar-track"><span class="bar-fill danger" id="hud-bar" style="width:14%"></span></div>
+            </div>
+          </button>
+        </section>
+
+        <!-- 4. Expanded Dual-Column State -->
+        <section class="view active" id="view-expanded" aria-hidden="false">
+          <div class="expanded-wrap">
+            <div class="exp-top">
+              <div class="tabs" role="tablist" aria-label="OmniIsland 工作台标签">
+                <button class="tab-btn" role="tab" id="tab-media" aria-selected="true" data-tab="media">♪ <span data-i18n="tab.media">媒体</span></button>
+                <button class="tab-btn" role="tab" id="tab-agents" aria-selected="false" data-tab="agents">◈ <span data-i18n="tab.agents">Agent</span></button>
+                <button class="tab-btn" role="tab" id="tab-notifications" aria-selected="false" data-tab="notifications">● <span data-i18n="tab.notifs">通知</span> <span class="badge-dot"></span></button>
+                <button class="tab-btn" role="tab" id="tab-monitor" aria-selected="false" data-tab="monitor">▤ <span data-i18n="tab.monitor">监控</span></button>
+              </div>
+              <div class="top-actions">
+                <button class="icon-pill" id="btn-quick-hud" data-i18n="act.hud">触发 HUD</button>
+                <button class="icon-pill" id="btn-collapse" title="Esc 收起" data-i18n="act.collapse">收起</button>
+              </div>
+            </div>
+
+            <!-- Panel: Media + Companion -->
+            <div class="dual-col" data-panel="media">
+              <div class="card">
+                <div class="card-head">
+                  <strong data-i18n="media.playing">正在播放 · Apple Music</strong>
+                  <span class="eq" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+                </div>
+                <div class="media-body">
+                  <div class="cover-lg" aria-hidden="true">♪</div>
+                  <div class="media-meta">
+                    <h2>Midnight City (Remastered)</h2>
+                    <p>M83 · Hurry Up, We're Dreaming</p>
+                    <div class="bar-track"><span class="bar-fill" style="width:62%; background:var(--accent)"></span></div>
+                    <div class="media-ctrls">
+                      <button class="ctrl-btn" aria-label="上一曲">⏮</button>
+                      <button class="ctrl-btn primary" aria-label="暂停">⏸</button>
+                      <button class="ctrl-btn" aria-label="下一曲">⏭</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <button class="card" id="btn-companion-agent" style="text-align:left">
+                <div class="card-head">
+                  <strong data-i18n="comp.agent">Agent 剩余额度</strong>
+                  <span class="status-dot"></span>
+                </div>
+                <div>
+                  <div class="mon-val">72%</div>
+                  <p class="mon-sub" data-i18n="comp.codexSub">Codex 5h 窗口剩余 · 01:30 重置</p>
+                </div>
+                <div class="bar-track"><span class="bar-fill ok" style="width:72%"></span></div>
+              </button>
+            </div>
+
+            <!-- Panel: Agents -->
+            <div class="agents-grid" data-panel="agents" hidden>
+              <button class="agent-tile" data-detail="codex">
+                <div class="agent-top">
+                  <span class="agent-name"><i class="status-dot"></i> Codex CLI</span>
+                  <span class="agent-tag" data-i18n="status.active">活跃</span>
+                </div>
+                <div class="quota-line">
+                  <div class="quota-head"><span data-i18n="q.5h">5h 窗口 · 01:30 重置</span><strong>72%</strong></div>
+                  <div class="bar-track"><span class="bar-fill ok" style="width:72%"></span></div>
+                </div>
+                <div class="quota-line">
+                  <div class="quota-head"><span data-i18n="q.week">周窗口 · 周一重置</span><strong>34%</strong></div>
+                  <div class="bar-track"><span class="bar-fill warn" style="width:34%"></span></div>
+                </div>
+              </button>
+
+              <button class="agent-tile" data-detail="claude">
+                <div class="agent-top">
+                  <span class="agent-name"><i class="status-dot danger"></i> Claude Code</span>
+                  <span class="agent-tag" data-i18n="status.low">低额度</span>
+                </div>
+                <div class="quota-line">
+                  <div class="quota-head"><span data-i18n="q.session">会话窗口 · 23:00 重置</span><strong>14%</strong></div>
+                  <div class="bar-track"><span class="bar-fill danger" style="width:14%"></span></div>
+                </div>
+                <div class="mon-sub" data-i18n="claude.today">今日 6 个会话 · 1.4M tokens</div>
+              </button>
+
+              <button class="agent-tile" data-detail="gemini">
+                <div class="agent-top">
+                  <span class="agent-name"><i class="status-dot blue"></i> Gemini / Antigravity</span>
+                  <span class="agent-tag" data-i18n="status.installed">已安装</span>
+                </div>
+                <div class="mon-sub" data-i18n="quota.unknown">额度未知（仅本地会话统计，不造假）</div>
+              </button>
+
+              <button class="agent-tile" data-detail="qoder">
+                <div class="agent-top">
+                  <span class="agent-name"><i class="status-dot blue"></i> Qoder CLI</span>
+                  <span class="agent-tag" data-i18n="status.installed">已安装</span>
+                </div>
+                <div class="mon-sub" data-i18n="quota.unknown">额度未知（仅本地会话统计，不造假）</div>
+              </button>
+            </div>
+
+            <!-- Panel: Notifications -->
+            <div class="dual-col" data-panel="notifications" hidden>
+              <div class="notif-list">
+                <button class="notif-row" data-detail="notif-update">
+                  <div>
+                    <strong data-i18n="notif.u.title">发现新版本 OmniIsland v0.4.0</strong>
+                    <small data-i18n="notif.u.sub">支持五态流体架构与系统监控 · 刚刚</small>
+                  </div>
+                  <i class="status-dot blue"></i>
+                </button>
+                <button class="notif-row" data-detail="notif-agent">
+                  <div>
+                    <strong data-i18n="notif.a.title">Codex 任务已完成本地验证</strong>
+                    <small data-i18n="notif.a.sub">omni-island · 25 项测试全过 · 3 分钟前</small>
+                  </div>
+                  <i class="status-dot"></i>
+                </button>
+              </div>
+              <div class="card">
+                <div class="card-head">
+                  <strong data-i18n="notif.summary">通知汇总</strong>
+                  <span>2</span>
+                </div>
+                <p class="mon-sub" data-i18n="notif.hint">点击任意条目进入详情态（锁定焦点，按 Esc 返回）。</p>
+                <button class="pill-action" id="btn-mark-read" data-i18n="notif.readAll">全部标记已读</button>
+              </div>
+            </div>
+
+            <!-- Panel: System Monitor -->
+            <div class="mon-grid" data-panel="monitor" hidden>
+              <button class="mon-tile" data-detail="monitor">
+                <div class="card-head"><span>CPU</span><i class="status-dot"></i></div>
+                <div class="mon-val">28%</div>
+                <div class="bar-track"><span class="bar-fill ok" style="width:28%"></span></div>
+              </button>
+              <button class="mon-tile" data-detail="monitor">
+                <div class="card-head"><span data-i18n="mon.mem">内存</span><i class="status-dot warn"></i></div>
+                <div class="mon-val">18.4 GB</div>
+                <div class="bar-track"><span class="bar-fill warn" style="width:76%"></span></div>
+              </button>
+              <button class="mon-tile" data-detail="monitor">
+                <div class="card-head"><span data-i18n="mon.net">网络</span><span>↑↓</span></div>
+                <div class="mon-val">4.2 MB/s</div>
+                <div class="mon-sub">↑ 620 KB/s · ↓ 4.2 MB/s</div>
+              </button>
+              <button class="mon-tile" data-detail="monitor">
+                <div class="card-head"><span data-i18n="mon.temp">功耗 / 温度</span><i class="status-dot ok"></i></div>
+                <div class="mon-val">46°C</div>
+                <div class="mon-sub">Apple M3 Pro · 11W</div>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 5. Detail / Focus State -->
+        <section class="view" id="view-detail" aria-hidden="true">
+          <div class="detail-wrap">
+            <div class="detail-head">
+              <div class="detail-crumb">
+                <button class="back-btn" id="btn-detail-back">← <span data-i18n="detail.back">返回双栏 (Esc)</span></button>
+                <strong id="detail-title">Codex CLI · 额度与会话明细</strong>
+              </div>
+              <span class="lock-pill" data-i18n="detail.lock">P0 焦点锁定 · 移出不收起</span>
+            </div>
+            <div class="detail-grid">
+              <div class="card">
+                <div class="card-head"><strong data-i18n="detail.quota">实时配额窗口</strong><span>Live</span></div>
+                <div class="kv-list" id="detail-kv">
+                  <div class="kv-row"><span>5h 窗口剩余</span><strong>72% (01:30 重置)</strong></div>
+                  <div class="kv-row"><span>周窗口剩余</span><strong>34% (周一 00:00 重置)</strong></div>
+                  <div class="kv-row"><span>今日会话数</span><strong>9 sessions</strong></div>
+                  <div class="kv-row"><span>Token 统计</span><strong>2.8M tokens</strong></div>
+                </div>
+              </div>
+              <div class="card">
+                <div class="card-head"><strong data-i18n="detail.source">数据源与快捷操作</strong></div>
+                <p class="mon-sub" id="detail-desc">数据来自本地 ~/.codex/sessions/*.jsonl 真实日志，无网络轮询开销；缺失字段按未知处理，不编造估算值。</p>
+                <div class="detail-actions">
+                  <button class="pill-action primary" id="btn-detail-refresh" data-i18n="detail.refresh">立即刷新</button>
+                  <button class="pill-action" id="btn-detail-done" data-i18n="detail.done">完成并返回</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <svg class="ear" viewBox="0 0 14 14" aria-hidden="true"><path d="M14 0 H0 V14 C0 6.27 6.27 0 14 0 Z"/></svg>
+    </div>
+
+    <!-- Interactive Prototype Controls -->
+    <aside class="inspector" aria-label="原型验收控制台">
+      <div class="insp-row">
+        <div class="insp-group" role="group" aria-label="五态切换">
+          <span class="insp-label">五态 (1–5)</span>
+          <button class="chip" data-set-state="silent">1. 静默</button>
+          <button class="chip" data-set-state="activity">2. 活动</button>
+          <button class="chip" data-set-state="hud">3. 瞬态 HUD</button>
+          <button class="chip active" data-set-state="expanded">4. 展开双栏</button>
+          <button class="chip" data-set-state="detail">5. 详情态</button>
+        </div>
+        <div class="telemetry" id="telemetry">state=expanded (P1) · 692×268 · mac_notch · 100%</div>
+      </div>
+
+      <div class="insp-row">
+        <div class="insp-group" role="group" aria-label="主题">
+          <span class="insp-label">主题</span>
+          <button class="chip active" data-set-theme="dark">纯黑</button>
+          <button class="chip" data-set-theme="light">纯白</button>
+          <button class="chip" data-set-theme="system">跟随系统</button>
+        </div>
+
+        <div class="insp-group" role="group" aria-label="三端形态">
+          <span class="insp-label">平台形态</span>
+          <button class="chip active" data-set-platform="mac_notch">macOS 刘海</button>
+          <button class="chip" data-set-platform="mac_external">macOS 外接屏</button>
+          <button class="chip" data-set-platform="float_pill">Win/Linux 浮窗</button>
+        </div>
+
+        <div class="insp-group" role="group" aria-label="缩放与语言">
+          <span class="insp-label">缩放</span>
+          <button class="chip active" data-set-scale="1">100%</button>
+          <button class="chip" data-set-scale="1.25">125%</button>
+          <button class="chip" data-set-scale="1.5">150%</button>
+          <span class="insp-label" style="margin-left:8px">语言</span>
+          <button class="chip active" data-set-lang="zh">中文</button>
+          <button class="chip" data-set-lang="en">EN</button>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <script>
+    const stage = document.getElementById('stage')
+    const anchor = document.getElementById('anchor')
+    const island = document.getElementById('island')
+    const telemetry = document.getElementById('telemetry')
+
+    const priorityMap = { detail: 'P0', expanded: 'P1', hud: 'P2', activity: 'P3', silent: 'P4' }
+    const states = ['silent', 'activity', 'hud', 'expanded', 'detail']
+    const tabs = ['media', 'agents', 'notifications', 'monitor']
+
+    let currentState = 'expanded'
+    let currentTab = 'media'
+    let currentTheme = 'dark'
+    let currentPlatform = 'mac_notch'
+    let currentScale = 1
+    let currentLang = 'zh'
+
+    const i18n = {
+      zh: {
+        'silent.label': 'OmniIsland',
+        'tab.media': '媒体', 'tab.agents': 'Agent', 'tab.notifs': '通知', 'tab.monitor': '监控',
+        'act.hud': '触发 HUD', 'act.collapse': '收起',
+        'media.playing': '正在播放 · Apple Music',
+        'comp.agent': 'Agent 剩余额度', 'comp.codexSub': 'Codex 5h 窗口剩余 · 01:30 重置',
+        'status.active': '活跃', 'status.low': '低额度', 'status.installed': '已安装',
+        'q.5h': '5h 窗口 · 01:30 重置', 'q.week': '周窗口 · 周一重置', 'q.session': '会话窗口 · 23:00 重置',
+        'claude.today': '今日 6 个会话 · 1.4M tokens',
+        'quota.unknown': '额度未知（仅本地会话统计，不造假）',
+        'notif.u.title': '发现新版本 OmniIsland v0.4.0', 'notif.u.sub': '支持五态流体架构与系统监控 · 刚刚',
+        'notif.a.title': 'Codex 任务已完成本地验证', 'notif.a.sub': 'omni-island · 25 项测试全过 · 3 分钟前',
+        'notif.summary': '通知汇总', 'notif.hint': '点击任意条目进入详情态（锁定焦点，按 Esc 返回）。',
+        'notif.readAll': '全部标记已读',
+        'mon.mem': '内存', 'mon.net': '网络', 'mon.temp': '功耗 / 温度',
+        'detail.back': '返回双栏 (Esc)', 'detail.lock': 'P0 焦点锁定 · 移出不收起',
+        'detail.quota': '实时配额窗口', 'detail.source': '数据源与快捷操作',
+        'detail.refresh': '立即刷新', 'detail.done': '完成并返回',
+      },
+      en: {
+        'silent.label': 'OmniIsland',
+        'tab.media': 'Media', 'tab.agents': 'Agents', 'tab.notifs': 'Alerts', 'tab.monitor': 'Monitor',
+        'act.hud': 'Test HUD', 'act.collapse': 'Collapse',
+        'media.playing': 'Now Playing · Apple Music',
+        'comp.agent': 'Agent Remaining', 'comp.codexSub': 'Codex 5h window left · Resets 01:30',
+        'status.active': 'Active', 'status.low': 'Low', 'status.installed': 'Installed',
+        'q.5h': '5h window · Resets 01:30', 'q.week': 'Weekly · Resets Mon', 'q.session': 'Session · Resets 23:00',
+        'claude.today': '6 sessions today · 1.4M tokens',
+        'quota.unknown': 'Quota unknown (local stats only)',
+        'notif.u.title': 'OmniIsland v0.4.0 Available', 'notif.u.sub': '5-state fluid architecture & monitor · Just now',
+        'notif.a.title': 'Codex local verification passed', 'notif.a.sub': 'omni-island · 25 tests green · 3m ago',
+        'notif.summary': 'Inbox Summary', 'notif.hint': 'Click any item to enter Focus Detail (Esc returns).',
+        'notif.readAll': 'Mark All Read',
+        'mon.mem': 'Memory', 'mon.net': 'Network', 'mon.temp': 'Power / Thermal',
+        'detail.back': 'Back (Esc)', 'detail.lock': 'P0 Focus Lock · No Auto-Collapse',
+        'detail.quota': 'Live Quota Windows', 'detail.source': 'Data Source & Actions',
+        'detail.refresh': 'Refresh Now', 'detail.done': 'Done',
+      },
+    }
+
+    function updateTelemetry() {
+      const rect = island.getBoundingClientRect()
+      const w = Math.round(rect.width / currentScale)
+      const h = Math.round(rect.height / currentScale)
+      telemetry.textContent = `state=${currentState} (${priorityMap[currentState]}) · ${w}×${h} · ${currentPlatform} · ${Math.round(currentScale * 100)}%`
+    }
+
+    function setState(next) {
+      currentState = next
+      island.dataset.state = next
+      for (const s of states) {
+        const el = document.getElementById(`view-${s}`)
+        const on = s === next
+        el.classList.toggle('active', on)
+        el.setAttribute('aria-hidden', String(!on))
+        el.inert = !on
+      }
+      document.querySelectorAll('[data-set-state]').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.setState === next)
+      })
+      setTimeout(updateTelemetry, 280)
+      updateTelemetry()
+    }
+
+    function setTab(next) {
+      currentTab = next
+      document.querySelectorAll('[data-tab]').forEach(btn => {
+        btn.setAttribute('aria-selected', String(btn.dataset.tab === next))
+      })
+      document.querySelectorAll('[data-panel]').forEach(panel => {
+        panel.hidden = panel.dataset.panel !== next
+      })
+    }
+
+    function applyTheme(mode) {
+      currentTheme = mode
+      const resolved = mode === 'system'
+        ? (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+        : mode
+      document.documentElement.dataset.theme = resolved
+      document.querySelectorAll('[data-set-theme]').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.setTheme === mode)
+      })
+    }
+
+    function setPlatform(mode) {
+      currentPlatform = mode
+      stage.dataset.platform = mode
+      document.querySelectorAll('[data-set-platform]').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.setPlatform === mode)
+      })
+      setTimeout(updateTelemetry, 280)
+      updateTelemetry()
+    }
+
+    function setScale(val) {
+      currentScale = val
+      anchor.style.transform = `scale(${val})`
+      document.querySelectorAll('[data-set-scale]').forEach(btn => {
+        btn.classList.toggle('active', Number(btn.dataset.setScale) === val)
+      })
+      updateTelemetry()
+    }
+
+    function setLang(lang) {
+      currentLang = lang
+      document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en'
+      const dict = i18n[lang]
+      document.querySelectorAll('[data-i18n]').forEach(el => {
+        const key = el.dataset.i18n
+        if (dict[key]) el.textContent = dict[key]
+      })
+      document.querySelectorAll('[data-set-lang]').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.setLang === lang)
+      })
+    }
+
+    function openDetail(kind) {
+      const title = document.getElementById('detail-title')
+      const kv = document.getElementById('detail-kv')
+      const desc = document.getElementById('detail-desc')
+      if (kind === 'monitor') {
+        title.textContent = currentLang === 'zh' ? '系统监控 · 实时性能详情' : 'System Monitor · Live Metrics'
+        kv.innerHTML = `
+          <div class="kv-row"><span>CPU</span><strong>28% (P-Core 22% / E-Core 6%)</strong></div>
+          <div class="kv-row"><span>Memory</span><strong>18.4 / 24.0 GB (76%)</strong></div>
+          <div class="kv-row"><span>Network</span><strong>↓ 4.2 MB/s · ↑ 620 KB/s</strong></div>
+          <div class="kv-row"><span>Thermal</span><strong>46°C · 11W</strong></div>`
+        desc.textContent = currentLang === 'zh'
+          ? '每秒轻量采样，仅在 CPU ≥ 85% 或内存 ≥ 88% 时于活动态亮起预警点。'
+          : 'Lightweight 1Hz sampling; activity badge lights up only when CPU ≥ 85% or Memory ≥ 88%.'
+      } else if (kind === 'notif-update') {
+        title.textContent = currentLang === 'zh' ? '软件更新 · OmniIsland v0.4.0' : 'Update · OmniIsland v0.4.0'
+        kv.innerHTML = `
+          <div class="kv-row"><span>Current</span><strong>v0.3.2</strong></div>
+          <div class="kv-row"><span>Available</span><strong>v0.4.0 (Signed)</strong></div>
+          <div class="kv-row"><span>Channel</span><strong>GitHub Releases · latest.json</strong></div>`
+        desc.textContent = currentLang === 'zh'
+          ? '选择下载后将显示签名校验进度条并在完成后自动重启。'
+          : 'Downloading verifies the Tauri updater signature and restarts automatically.'
+      } else {
+        title.textContent = currentLang === 'zh' ? 'Codex CLI · 额度与会话明细' : 'Codex CLI · Quota & Sessions'
+        kv.innerHTML = `
+          <div class="kv-row"><span>5h Window Left</span><strong>72% (01:30)</strong></div>
+          <div class="kv-row"><span>Weekly Left</span><strong>34% (Mon 00:00)</strong></div>
+          <div class="kv-row"><span>Today Sessions</span><strong>9 sessions</strong></div>
+          <div class="kv-row"><span>Total Tokens</span><strong>2.8M tokens</strong></div>`
+        desc.textContent = currentLang === 'zh'
+          ? '数据来自本地 ~/.codex/sessions/*.jsonl 真实日志，无网络轮询开销；缺失字段按未知处理。'
+          : 'Parsed directly from ~/.codex/sessions/*.jsonl; missing quota fields are shown as unknown.'
+      }
+      setState('detail')
+    }
+
+    // Bind controls
+    document.querySelectorAll('[data-set-state]').forEach(b => b.addEventListener('click', () => setState(b.dataset.setState)))
+    document.querySelectorAll('[data-set-theme]').forEach(b => b.addEventListener('click', () => applyTheme(b.dataset.setTheme)))
+    document.querySelectorAll('[data-set-platform]').forEach(b => b.addEventListener('click', () => setPlatform(b.dataset.setPlatform)))
+    document.querySelectorAll('[data-set-scale]').forEach(b => b.addEventListener('click', () => setScale(Number(b.dataset.setScale))))
+    document.querySelectorAll('[data-set-lang]').forEach(b => b.addEventListener('click', () => setLang(b.dataset.setLang)))
+    document.querySelectorAll('[data-tab]').forEach(b => b.addEventListener('click', () => setTab(b.dataset.tab)))
+    document.querySelectorAll('[data-detail]').forEach(b => b.addEventListener('click', () => openDetail(b.dataset.detail)))
+
+    document.getElementById('btn-silent-expand').addEventListener('click', () => setState('expanded'))
+    document.getElementById('btn-act-media').addEventListener('click', () => { setTab('media'); setState('expanded') })
+    document.getElementById('btn-act-agent').addEventListener('click', () => { setTab('agents'); setState('expanded') })
+    document.getElementById('btn-hud-dismiss').addEventListener('click', () => openDetail('codex'))
+    document.getElementById('btn-quick-hud').addEventListener('click', () => setState('hud'))
+    document.getElementById('btn-collapse').addEventListener('click', () => setState('activity'))
+    document.getElementById('btn-companion-agent').addEventListener('click', () => { setTab('agents'); setState('expanded') })
+    document.getElementById('btn-detail-back').addEventListener('click', () => setState('expanded'))
+    document.getElementById('btn-detail-done').addEventListener('click', () => setState('expanded'))
+    document.getElementById('btn-mark-read').addEventListener('click', () => {
+      document.querySelectorAll('.badge-dot').forEach(d => d.style.display = 'none')
+    })
+
+    // Keyboard shortcuts & Tab navigation
+    window.addEventListener('keydown', e => {
+      if (e.isComposing) return
+      if (e.key >= '1' && e.key <= '5') {
+        setState(states[Number(e.key) - 1])
+      } else if (e.key === 'Escape') {
+        if (currentState === 'detail') setState('expanded')
+        else if (currentState === 'expanded' || currentState === 'hud') setState('activity')
+      } else if (currentState === 'expanded' && (e.key === 'ArrowRight' || e.key === 'ArrowLeft')) {
+        const idx = tabs.indexOf(currentTab)
+        const next = tabs[(idx + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length]
+        setTab(next)
+        document.getElementById(`tab-${next}`)?.focus()
+      }
+    })
+
+    window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+      if (currentTheme === 'system') applyTheme('system')
+    })
+
+    setState('expanded')
+    setTab('media')
+  </script>
+</body>
+</html>
