@@ -70,7 +70,7 @@ export function SettingsWindow() {
   const [info, setInfo] = useState<PlatformInfo>({
     os: 'macos',
     arch: 'aarch64',
-    version: '0.4.0',
+    version: '0.4.1',
     autostartSupported: false,
     calendarSupported: true,
     calendarNativeSync: true,

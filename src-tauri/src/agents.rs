@@ -22,6 +22,7 @@ pub struct AgentUsage {
     pub id: String,
     pub name: String,
     pub installed: bool,
+    pub source_kind: String,
     pub status: String,
     pub today_sessions: Option<u32>,
     pub total_tokens: Option<u64>,
@@ -358,7 +359,7 @@ fn codex_usage(
     };
     let mut agent = usage(
         "codex",
-        "Codex CLI",
+        "Codex",
         installed,
         today_sessions,
         total_tokens,
@@ -371,11 +372,13 @@ fn codex_usage(
 }
 
 fn scan_codex(home: Option<&Path>, now: i64) -> AgentUsage {
+    let has_desktop = desktop_installed(home, &["Codex.app"], &["Codex", "com.openai.codex"], &["Codex"], &["Codex"]);
     let codex = std::env::var_os("CODEX_HOME")
         .filter(|p| !p.is_empty())
         .map(PathBuf::from)
         .or_else(|| home.map(|h| h.join(".codex")));
-    let installed = find_binary("codex") || codex.as_ref().is_some_and(|p| p.is_dir());
+    let has_cli = find_binary("codex") || codex.as_ref().is_some_and(|p| p.is_dir());
+    let installed = has_desktop || has_cli;
     let today = Local::now().date_naive();
     // Use the first representable local time on days with a midnight offset change.
     let today_start = (0..24)
@@ -406,7 +409,116 @@ fn scan_codex(home: Option<&Path>, now: i64) -> AgentUsage {
             }
         }
     }
-    codex_usage(&sessions, readable, installed, today_start, now)
+    let mut agent = codex_usage(&sessions, readable, installed, today_start, now);
+    agent.source_kind = resolve_source_kind(has_desktop, has_cli).into();
+    agent
+}
+
+fn resolve_source_kind(has_desktop: bool, has_cli: bool) -> &'static str {
+    if has_desktop {
+        "desktop"
+    } else if has_cli {
+        "cli"
+    } else {
+        "none"
+    }
+}
+
+fn app_support_dir(home: Option<&Path>, name: &str) -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        home.map(|h| h.join("Library/Application Support").join(name))
+    }
+    #[cfg(windows)]
+    {
+        std::env::var_os("APPDATA")
+            .map(|p| PathBuf::from(p).join(name))
+            .or_else(|| home.map(|h| h.join("AppData/Roaming").join(name)))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        std::env::var_os("XDG_CONFIG_HOME")
+            .map(|p| PathBuf::from(p).join(name))
+            .or_else(|| home.map(|h| h.join(".config").join(name)))
+    }
+}
+
+fn desktop_installed(
+    home: Option<&Path>,
+    mac_apps: &[&str],
+    mac_support: &[&str],
+    win_dirs: &[&str],
+    linux_dirs: &[&str],
+) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (win_dirs, linux_dirs);
+        let has_app = mac_apps.iter().any(|app| {
+            Path::new("/Applications").join(app).is_dir()
+                || home.is_some_and(|h| h.join("Applications").join(app).is_dir())
+        });
+        let has_data = mac_support
+            .iter()
+            .any(|name| app_support_dir(home, name).is_some_and(|p| p.is_dir()));
+        has_app || has_data
+    }
+    #[cfg(windows)]
+    {
+        let _ = (mac_apps, mac_support, linux_dirs);
+        win_dirs
+            .iter()
+            .any(|name| app_support_dir(home, name).is_some_and(|p| p.is_dir()))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = (mac_apps, mac_support, win_dirs);
+        linux_dirs
+            .iter()
+            .any(|name| app_support_dir(home, name).is_some_and(|p| p.is_dir()))
+    }
+}
+
+fn latest_dir_activity(dir: &Path, now: i64) -> Option<i64> {
+    let entries = fs::read_dir(dir).ok()?;
+    let mut best: Option<i64> = None;
+    for entry in entries.flatten().take(40) {
+        if let Ok(meta) = entry.metadata() {
+            if let Some(ms) = modified_ms(&meta) {
+                if ms <= now && best.is_none_or(|b| ms > b) {
+                    best = Some(ms);
+                }
+            }
+        }
+    }
+    best
+}
+
+fn count_today_entries(dir: &Path, now: i64) -> (u32, Option<i64>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return (0, None);
+    };
+    let today = Local::now().date_naive();
+    let mut count = 0u32;
+    let mut latest: Option<i64> = None;
+    for entry in entries.flatten().take(200) {
+        if let Ok(meta) = entry.metadata() {
+            if let Some(ms) = modified_ms(&meta) {
+                if ms <= now {
+                    let is_today = Utc
+                        .timestamp_millis_opt(ms)
+                        .single()
+                        .is_some_and(|dt| dt.with_timezone(&Local).date_naive() == today);
+                    if is_today {
+                        count += 1;
+                    }
+                    if latest.is_none_or(|b| ms > b) {
+                        latest = Some(ms);
+                    }
+                }
+            }
+        }
+    }
+    (count, latest)
 }
 
 fn usage(
@@ -439,6 +551,7 @@ fn usage(
         id: id.into(),
         name: name.into(),
         installed,
+        source_kind: if installed { "cli" } else { "none" }.into(),
         status: status.into(),
         today_sessions,
         total_tokens,
@@ -468,12 +581,16 @@ fn claude_stats(stats: &serde_json::Value, date: &str) -> (Option<u32>, Option<u
 }
 
 fn scan_claude(home: Option<&Path>, now: i64) -> AgentUsage {
+    let has_desktop = desktop_installed(home, &["Claude.app"], &["Claude"], &["Claude"], &["Claude"]);
     let dir = home.map(|h| h.join(".claude"));
-    let installed = find_binary("claude")
+    let has_cli = find_binary("claude")
         || dir.as_ref().is_some_and(|path| {
-            path.join("projects").is_dir() || path.join("stats-cache.json").is_file()
+            path.join("projects").is_dir()
+                || path.join("sessions").is_dir()
+                || path.join("stats-cache.json").is_file()
         });
-    let mut last_active_ms = None;
+    let installed = has_desktop || has_cli;
+    let mut last_active_ms = app_support_dir(home, "Claude").and_then(|d| latest_dir_activity(&d, now));
     let (mut today_sessions, mut lifetime_tokens) = (None, None);
     if let Some(dir) = dir {
         if let Ok(raw) = fs::read_to_string(dir.join("stats-cache.json")) {
@@ -484,21 +601,33 @@ fn scan_claude(home: Option<&Path>, now: i64) -> AgentUsage {
         }
         let mut files = Vec::new();
         collect_recent_files(&dir.join("projects"), "jsonl", 2, &mut files);
-        last_active_ms = files
-            .iter()
-            .map(|(ms, _)| *ms)
-            .filter(|&ms| ms <= now)
-            .max();
+        if let Some(cli_latest) = files.iter().map(|(ms, _)| *ms).filter(|&ms| ms <= now).max() {
+            if last_active_ms.is_none_or(|b| cli_latest > b) {
+                last_active_ms = Some(cli_latest);
+            }
+        }
+        if today_sessions.is_none() {
+            let (cnt, sess_latest) = count_today_entries(&dir.join("sessions"), now);
+            if cnt > 0 {
+                today_sessions = Some(cnt);
+            }
+            if let Some(ms) = sess_latest {
+                if last_active_ms.is_none_or(|b| ms > b) {
+                    last_active_ms = Some(ms);
+                }
+            }
+        }
     }
     let mut agent = usage(
         "claude",
-        "Claude Code",
+        "Claude",
         installed,
         today_sessions,
         None,
         last_active_ms,
         now,
     );
+    agent.source_kind = resolve_source_kind(has_desktop, has_cli).into();
     agent.total_tokens = lifetime_tokens;
     if let Some(tokens) = lifetime_tokens {
         agent.summary = match today_sessions {
@@ -509,21 +638,67 @@ fn scan_claude(home: Option<&Path>, now: i64) -> AgentUsage {
     agent
 }
 
-fn detected_agent(
-    id: &str,
-    name: &str,
-    bins: &[&str],
-    apps: &[&str],
-    home: Option<&Path>,
-    now: i64,
-) -> AgentUsage {
-    let installed = bins.iter().any(|binary| find_binary(binary))
-        || cfg!(target_os = "macos")
-            && apps.iter().any(|app| {
-                Path::new("/Applications").join(app).is_dir()
-                    || home.is_some_and(|dir| dir.join("Applications").join(app).is_dir())
-            });
-    usage(id, name, installed, None, None, None, now)
+fn scan_antigravity(home: Option<&Path>, now: i64) -> AgentUsage {
+    let has_desktop = desktop_installed(
+        home,
+        &["Antigravity.app", "Antigravity Context.app", "Gemini.app"],
+        &["Antigravity", "AntigravityContextMeter", "com.google.GeminiMacOS"],
+        &["Antigravity"],
+        &["Antigravity"],
+    );
+    let has_cli = find_binary("agy")
+        || find_binary("antigravity")
+        || find_binary("gemini")
+        || home.is_some_and(|h| h.join(".gemini").is_dir());
+    let installed = has_desktop || has_cli;
+    let mut today_total = 0u32;
+    let mut last_active_ms = app_support_dir(home, "Antigravity").and_then(|d| latest_dir_activity(&d, now));
+    if let Some(h) = home {
+        for sub in [
+            ".gemini/antigravity/conversations",
+            ".gemini/antigravity-cli/conversations",
+        ] {
+            let (cnt, latest) = count_today_entries(&h.join(sub), now);
+            today_total += cnt;
+            if let Some(ms) = latest {
+                if last_active_ms.is_none_or(|b| ms > b) {
+                    last_active_ms = Some(ms);
+                }
+            }
+        }
+    }
+    let today_sessions = if today_total > 0 { Some(today_total) } else { None };
+    let mut agent = usage("gemini", "Antigravity", installed, today_sessions, None, last_active_ms, now);
+    agent.source_kind = resolve_source_kind(has_desktop, has_cli).into();
+    agent
+}
+
+fn scan_qoder(home: Option<&Path>, now: i64) -> AgentUsage {
+    let has_desktop = desktop_installed(
+        home,
+        &["Qoder CN.app", "Qoder.app"],
+        &["com.qodercn.app.stable", "Qoder"],
+        &["Qoder"],
+        &["Qoder"],
+    );
+    let has_cli = find_binary("qodercli") || find_binary("qoder") || home.is_some_and(|h| h.join(".qoder").is_dir());
+    let installed = has_desktop || has_cli;
+    let last_active_ms = app_support_dir(home, "com.qodercn.app.stable")
+        .or_else(|| app_support_dir(home, "Qoder"))
+        .and_then(|d| latest_dir_activity(&d, now));
+    let mut agent = usage("qoder", "Qoder", installed, None, None, last_active_ms, now);
+    agent.source_kind = resolve_source_kind(has_desktop, has_cli).into();
+    agent
+}
+
+fn scan_cursor(home: Option<&Path>, now: i64) -> AgentUsage {
+    let has_desktop = desktop_installed(home, &["Cursor.app"], &["Cursor"], &["Cursor"], &["Cursor"]);
+    let has_cli = find_binary("cursor") || find_binary("cursor-agent");
+    let installed = has_desktop || has_cli;
+    let last_active_ms = app_support_dir(home, "Cursor").and_then(|d| latest_dir_activity(&d, now));
+    let mut agent = usage("cursor", "Cursor", installed, None, None, last_active_ms, now);
+    agent.source_kind = resolve_source_kind(has_desktop, has_cli).into();
+    agent
 }
 
 #[tauri::command]
@@ -532,34 +707,18 @@ pub async fn agents_usage_snapshot() -> Result<AgentsUsageSnapshot, String> {
         let home = home_dir();
         let home_ref = home.as_deref();
         let now = Utc::now().timestamp_millis();
-        let agents = vec![
-            scan_codex(home_ref, now),
+        let mut agents = vec![
             scan_claude(home_ref, now),
-            detected_agent(
-                "gemini",
-                "Gemini / Antigravity",
-                &["gemini", "antigravity"],
-                &["Antigravity.app"],
-                home_ref,
-                now,
-            ),
-            detected_agent(
-                "qoder",
-                "Qoder",
-                &["qodercli", "qoder"],
-                &["Qoder.app"],
-                home_ref,
-                now,
-            ),
-            detected_agent(
-                "cursor",
-                "Cursor",
-                &["cursor", "cursor-agent"],
-                &["Cursor.app"],
-                home_ref,
-                now,
-            ),
+            scan_codex(home_ref, now),
+            scan_antigravity(home_ref, now),
+            scan_qoder(home_ref, now),
+            scan_cursor(home_ref, now),
         ];
+        agents.sort_by_key(|a| match (a.installed, a.source_kind.as_str()) {
+            (true, "desktop") => 0,
+            (true, _) => 1,
+            _ => 2,
+        });
         AgentsUsageSnapshot {
             checked_at: now,
             agents,
