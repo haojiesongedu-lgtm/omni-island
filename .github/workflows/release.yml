@@ -37,6 +37,11 @@ jobs:
         with:
           node-version: '22'
           cache: npm
+      - name: Read release notes
+        id: notes
+        if: github.ref_type == 'tag'
+        run: node scripts/release-notes.mjs "$GITHUB_REF_NAME"
+        shell: bash
       - name: Install Linux system libraries
         if: matrix.runner == 'ubuntu-22.04'
         run: |
@@ -57,10 +62,4 @@ jobs:
           prerelease: false
           includeUpdaterJson: true
           args: ${{ matrix.args }}
-          releaseBody: |
-            ## OmniIsland 跨平台灵动岛
-
-            - **macOS**：Apple Silicon 下载 `aarch64` `.dmg`，Intel 下载 `x86_64` `.dmg`。`⌘Q` 仅关闭设置并退出程序坞，真实退出请右键顶部状态栏图标。
-            - **Windows**：下载 `.exe` (NSIS) 安装包，支持开机自启动与任务栏托盘菜单。
-            - **Linux**：下载 `.AppImage`，支持 X11 与 Wayland (`wlr-layer-shell`)。
-            - **软件内更新**：`.app.tar.gz`、`.sig` 与 `latest.json` 为软件内自动更新必需签名文件，普通安装无需手动下载。
+          releaseBody: ${{ steps.notes.outputs.body }}
