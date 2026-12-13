@@ -188,8 +188,8 @@ button.top-icon-btn:hover, .icon-btn:hover { background: var(--surface); color: 
 .history { display: flex; gap: 3px; align-items: end; height: 62px; flex-shrink: 0; }
 .history i { background: var(--green); max-width: 18px; flex: 1; border-radius: 3px; }
 .notice-layout { height: 100%; display: grid; grid-template-columns: 155px minmax(0, 1fr); gap: 16px; }
-.notice-options { display: grid; gap: 3px; }
-.notice-layout button { text-align: left; font-size: 12px; padding: 6px 10px; border-radius: 9px; }
+.notice-options { display: grid; gap: 2px; }
+.notice-layout button { text-align: left; font-size: 12px; padding: 4px 10px; border-radius: 9px; }
 .notice-layout button[aria-pressed="true"], .notice-layout button:hover, button.reading:hover, button.agent-tile:hover { background: var(--surface-hover); }
 .notice-options button:last-child { color: var(--blue); }
 .notice-list { overflow-y: auto; }

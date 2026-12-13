@@ -147,8 +147,7 @@ function time(seconds: number | null) {
 }
 
 export function MediaCard({ media, companion }: { media: ReturnType<typeof useMedia>; companion?: ReactNode }) {
-  const { locale, t } = useI18n()
-  const zh = locale === 'zh-CN'
+  const { t } = useI18n()
   const { session, error, connected, loading, controlling, connect, disconnect, control, artwork } = media
   const currentKey = sessionTrackKey(session)
 
@@ -273,7 +272,7 @@ export function MediaCard({ media, companion }: { media: ReturnType<typeof useMe
             <button className="pill-btn media-connect" onClick={connected ? disconnect : connect}>{connected ? t('media.disconnect') : t('media.connect')}</button>
             <button className={`media-tool-btn ${rightMode === 'devices' ? 'active' : ''}`}
               onClick={() => setRightMode(m => m === 'devices' ? 'companion' : 'devices')}>
-              {zh ? '输出设备' : 'Output'}
+              {t('media.tool.output')}
             </button>
           </div>
         </> : <>
@@ -284,12 +283,12 @@ export function MediaCard({ media, companion }: { media: ReturnType<typeof useMe
               <button className={`media-tool-btn ${rightMode === 'lyrics' ? 'active' : ''}`}
                 aria-pressed={rightMode === 'lyrics'}
                 onClick={() => setRightMode(m => m === 'lyrics' ? 'companion' : 'lyrics')}>
-                {zh ? '词' : 'LRC'}
+                {t('media.tool.lyrics')}
               </button>
               <button className={`media-tool-btn ${rightMode === 'devices' ? 'active' : ''}`}
                 aria-pressed={rightMode === 'devices'}
                 onClick={() => setRightMode(m => m === 'devices' ? 'companion' : 'devices')}>
-                {zh ? '设备' : 'Out'}
+                {t('media.tool.devices')}
               </button>
             </div>
           </div>
@@ -297,9 +296,9 @@ export function MediaCard({ media, companion }: { media: ReturnType<typeof useMe
           <div className="scrubber" aria-label={t('media.scrubber')}>
             <div className="scrubber-head">
               {preview !== null
-                ? <span className="scrub-preview-tag">{zh ? `预览 ${time(preview)}（Esc 取消）` : `Preview ${time(preview)} (Esc cancel)`}</span>
+                ? <span className="scrub-preview-tag">{t('media.scrub.preview', { time: time(preview) })}</span>
                 : !canSeek
-                  ? <span className="scrub-disabled-note">{zh ? '当前播放器不支持拖动进度' : 'Seeking unavailable'}</span>
+                  ? <span className="scrub-disabled-note">{t('media.scrub.unavailable')}</span>
                   : <span />}
             </div>
             {canSeek
@@ -325,14 +324,14 @@ export function MediaCard({ media, companion }: { media: ReturnType<typeof useMe
     </div>
 
     <div className="home-companion">
-      {rightMode === 'lyrics' ? <div className="media-subpanel" aria-label={zh ? '同步歌词' : 'Lyrics'}>
+      {rightMode === 'lyrics' ? <div className="media-subpanel" aria-label={t('media.lyrics.panelLabel')}>
         <div className="media-subpanel-head">
-          <strong>{zh ? '歌词' : 'Lyrics'}</strong>
+          <strong>{t('media.lyrics.title')}</strong>
           {lyrics.data?.source && <span className="media-source-pill">{lyrics.data.source}</span>}
         </div>
-        {lyrics.loading ? <p className="lyric-empty">{zh ? '正在查找本机 .lrc 或播放器歌词…' : 'Searching local .lrc / player lyrics…'}</p>
+        {lyrics.loading ? <p className="lyric-empty">{t('media.lyrics.searching')}</p>
           : lyrics.error ? <p className="lyric-empty" role="status">{lyrics.error}</p>
-          : !lyrics.data?.available ? <p className="lyric-empty">{lyrics.data?.note || (zh ? '暂无可用歌词（支持本机 .lrc 或 Apple Music 内置歌词）。' : 'No local .lrc or player lyrics found.')}</p>
+          : !lyrics.data?.available ? <p className="lyric-empty">{lyrics.data?.note || t('media.lyrics.empty')}</p>
           : <div className="lyrics-scroll">
               {lyrics.data.lines.map((line, idx) => (
                 <div key={`${line.timeMs ?? 'u'}-${idx}`} className={`lyric-line ${idx === activeLyricIdx ? 'active' : ''}`}>
@@ -340,17 +339,17 @@ export function MediaCard({ media, companion }: { media: ReturnType<typeof useMe
                 </div>
               ))}
             </div>}
-      </div> : rightMode === 'devices' ? <div className="media-subpanel" aria-label={zh ? '音频输出设备' : 'Audio output devices'}>
+      </div> : rightMode === 'devices' ? <div className="media-subpanel" aria-label={t('media.devices.panelLabel')}>
         <div className="media-subpanel-head">
-          <strong>{zh ? '输出设备' : 'Audio Output'}</strong>
+          <strong>{t('media.devices.title')}</strong>
           <button className="media-tool-btn" disabled={devices.loading} onClick={() => void refreshDevices()}>
-            {zh ? '刷新' : 'Refresh'}
+            {t('media.devices.refresh')}
           </button>
         </div>
-        {devices.loading && !devices.data ? <p className="lyric-empty">{zh ? '正在探测输出设备…' : 'Detecting output devices…'}</p>
+        {devices.loading && !devices.data ? <p className="lyric-empty">{t('media.devices.detecting')}</p>
           : devices.error ? <p className="lyric-empty" role="status">{devices.error}</p>
           : !devices.data?.available || devices.data.devices.length === 0
-            ? <p className="lyric-empty">{devices.data?.note || (zh ? '未检测到可用输出设备。' : 'No audio output devices found.')}</p>
+            ? <p className="lyric-empty">{devices.data?.note || t('media.devices.empty')}</p>
             : <>
                 <div className="device-list">
                   {devices.data.devices.map(dev => (
@@ -359,7 +358,7 @@ export function MediaCard({ media, companion }: { media: ReturnType<typeof useMe
                       disabled={!devices.data?.canSwitch || devices.switching || dev.isDefault}
                       onClick={() => void selectDevice(dev.id)}>
                       <span className="device-row-name" title={dev.name}>{dev.name}</span>
-                      {dev.isDefault && <span className="device-row-tag">{zh ? '当前' : 'Active'}</span>}
+                      {dev.isDefault && <span className="device-row-tag">{t('media.devices.current')}</span>}
                     </button>
                   ))}
                 </div>

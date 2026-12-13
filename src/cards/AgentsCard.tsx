@@ -4,6 +4,7 @@ import { Icon } from '../icons'
 import { useI18n } from '../locale'
 import { native } from '../native'
 import type { AgentsUsageSnapshot, AgentUsage } from '../native'
+import type { createTranslator, TranslationKey } from '../i18n'
 import './agents-brimdeck.css'
 
 export function useAgentsUsage(active: boolean) {
@@ -36,36 +37,34 @@ export function useAgentsUsage(active: boolean) {
   return { data, loading, refresh }
 }
 
-function formatQuotaLabel(label: string, locale: 'zh-CN' | 'en-US') {
-  if (locale === 'zh-CN') {
-    if (label === '5h 额度') return '5 小时'
-    if (label === '周额度') return '每周'
-    return label
-  }
-  if (label === '5h 额度') return '5h Window'
-  if (label === '周额度') return 'Weekly'
-  if (label === '主窗口额度') return 'Primary'
-  if (label === '次窗口额度') return 'Secondary'
-  return label
+const QUOTA_LABEL_KEYS: Record<string, TranslationKey> = {
+  '5h 额度': 'agents.quota.label.window5h',
+  '周额度': 'agents.quota.label.weekly',
+  '主窗口额度': 'agents.quota.label.primary',
+  '次窗口额度': 'agents.quota.label.secondary',
 }
 
-function formatRelativeReset(resetAtMs: number | null | undefined, resetLabel: string | null | undefined, locale: 'zh-CN' | 'en-US') {
+function formatQuotaLabel(label: string, t: ReturnType<typeof createTranslator>) {
+  const key = QUOTA_LABEL_KEYS[label]
+  return key ? t(key) : label
+}
+
+function formatRelativeReset(
+  resetAtMs: number | null | undefined,
+  resetLabel: string | null | undefined,
+  t: ReturnType<typeof createTranslator>,
+) {
   if (typeof resetAtMs === 'number' && Number.isFinite(resetAtMs)) {
     const diffMin = Math.max(0, Math.round((resetAtMs - Date.now()) / 60_000))
     const days = Math.floor(diffMin / 1440)
     const hours = Math.floor((diffMin % 1440) / 60)
     const mins = diffMin % 60
-    if (locale === 'zh-CN') {
-      if (days > 0) return `${days} 天 ${hours} 时后`
-      if (hours > 0) return `${hours} 时 ${mins} 分后`
-      return `${mins} 分后`
-    }
-    if (days > 0) return `${days}d ${hours}h`
-    if (hours > 0) return `${hours}h ${mins}m`
-    return `${mins}m`
+    if (days > 0) return t('agents.quota.reset.days', { days, hours })
+    if (hours > 0) return t('agents.quota.reset.hours', { hours, mins })
+    return t('agents.quota.reset.minutes', { mins })
   }
   if (!resetLabel) return ''
-  return locale === 'zh-CN' ? resetLabel : resetLabel.replace(/\s*重置$/, ' reset')
+  return t('agents.quota.reset.label', { label: resetLabel.replace(/\s*重置$/, '') })
 }
 
 function formatCompactTokens(tokens: number | null | undefined) {
@@ -75,17 +74,15 @@ function formatCompactTokens(tokens: number | null | undefined) {
   return String(tokens)
 }
 
-function originLabel(agent: AgentUsage, locale: 'zh-CN' | 'en-US') {
-  const zh = locale === 'zh-CN'
-  if (agent.sourceKind === 'desktop') return zh ? '桌面端' : 'Desktop'
+function originLabel(agent: AgentUsage, t: ReturnType<typeof createTranslator>) {
+  if (agent.sourceKind === 'desktop') return t('agents.origin.desktop')
   if (agent.sourceKind === 'cli') return 'CLI'
-  return agent.installed ? (zh ? '已安装' : 'Installed') : (zh ? '未安装' : 'Missing')
+  return t(agent.installed ? 'agents.origin.installed' : 'agents.origin.notInstalled')
 }
 
 export function AgentsCard({ usage, id, onOpen }: { usage: ReturnType<typeof useAgentsUsage>; id?: string; onOpen: (id: string) => void }) {
   const { data, loading, refresh } = usage
   const { locale, t } = useI18n()
-  const zh = locale === 'zh-CN'
 
   const [page, setPage] = useState(0)
   const agents = data?.agents ?? []
@@ -97,11 +94,11 @@ export function AgentsCard({ usage, id, onOpen }: { usage: ReturnType<typeof use
     <strong className="agent-name">
       <i className={`agent-dot ${detail.status}`} />
       {detail.name}
-      <span className="agent-origin-pill">{originLabel(detail, locale)}</span>
+      <span className="agent-origin-pill">{originLabel(detail, t)}</span>
     </strong>
     {[detail.primaryQuota, detail.secondaryQuota].map(quota => quota && <div className="quota-row" key={quota.label}>
       <div className="quota-meta">
-        <span>{formatQuotaLabel(quota.label, locale)} · {formatRelativeReset(quota.resetAtMs, quota.resetLabel, locale)}</span>
+        <span>{formatQuotaLabel(quota.label, t)} · {formatRelativeReset(quota.resetAtMs, quota.resetLabel, t)}</span>
         <b>{t('agents.quota.remaining', { percent: Math.round(quota.remainingPercent) })}</b>
       </div>
       <div className={`brim-bar ${detail.id}`}>
@@ -112,7 +109,7 @@ export function AgentsCard({ usage, id, onOpen }: { usage: ReturnType<typeof use
     <div className="reading-line"><span>{t('desk.sessions')}</span><b>{detail.todaySessions?.toLocaleString(locale) ?? '—'}</b></div>
     <div className="reading-line"><span>{t(detail.id === 'codex' ? 'desk.dayTokens' : 'desk.tokens')}</span>
       <b>{detail.totalTokens?.toLocaleString(locale) ?? '—'}</b></div>
-    <small>{t('desk.source')} · {detail.sourceKind === 'desktop' ? (zh ? '桌面端应用优先' : 'Desktop app priority') : detail.sourceKind === 'cli' ? 'CLI' : t('desk.detect')}</small>
+    <small>{t('desk.source')} · {detail.sourceKind === 'desktop' ? t('agents.source.desktopPriority') : detail.sourceKind === 'cli' ? 'CLI' : t('desk.detect')}</small>
   </div>
 
   return <div className="agents-pane">
@@ -132,17 +129,17 @@ export function AgentsCard({ usage, id, onOpen }: { usage: ReturnType<typeof use
           return <button data-agent={agent.id} onClick={() => onOpen(agent.id)} className="agent-col" key={agent.id}>
             <div className="agent-col-head">
               <span className="agent-col-title">{agent.name}</span>
-              <span className="agent-origin-pill">{originLabel(agent, locale)}</span>
+              <span className="agent-origin-pill">{originLabel(agent, t)}</span>
             </div>
 
             <div className="agent-col-body">
               {quotas.length > 0 ? quotas.map(quota => {
                 const pct = Math.round(quota.remainingPercent)
-                const reset = formatRelativeReset(quota.resetAtMs, quota.resetLabel, locale)
+                const reset = formatRelativeReset(quota.resetAtMs, quota.resetLabel, t)
                 return <div className="brim-quota" key={quota.label}>
-                  <span className="brim-quota-label">{formatQuotaLabel(quota.label, locale)}</span>
+                  <span className="brim-quota-label">{formatQuotaLabel(quota.label, t)}</span>
                   <div className="brim-quota-row">
-                    <span className="brim-quota-pct">{pct}%<small>{zh ? '剩余' : 'left'}</small></span>
+                    <span className="brim-quota-pct">{pct}%<small>{t('desk.remaining')}</small></span>
                     {reset && <span className="brim-quota-reset">{reset}</span>}
                   </div>
                   <div className={`brim-bar ${agent.id}`}>
@@ -157,7 +154,7 @@ export function AgentsCard({ usage, id, onOpen }: { usage: ReturnType<typeof use
 
             <div className="agent-col-foot">
               <div className="agent-foot-row">
-                <span>{zh ? '今日会话' : 'Today'}</span>
+                <span>{t('agents.col.sessions')}</span>
                 <strong>{agent.todaySessions ?? '—'} ›</strong>
               </div>
               <div className="agent-foot-row">
@@ -175,7 +172,7 @@ export function AgentsCompanion({ usage, onOpen }: {
   usage: ReturnType<typeof useAgentsUsage>
   onOpen: () => void
 }) {
-  const { locale, t } = useI18n()
+  const { t } = useI18n()
   const agents = usage.data?.agents ?? []
   const codex = agents.find(a => a.id === 'codex')
   const activeCount = agents.filter(a => a.status === 'active').length
@@ -188,7 +185,7 @@ export function AgentsCompanion({ usage, onOpen }: {
     </div>
     <strong>{codex?.primaryQuota ? `${Math.round(codex.primaryQuota.remainingPercent)}%` : `${activeCount}/${installedCount}`}</strong>
     <small>{codex?.primaryQuota
-      ? t('agents.companion.quotaLeft', { label: formatQuotaLabel(codex.primaryQuota.label, locale) })
+      ? t('agents.companion.quotaLeft', { label: formatQuotaLabel(codex.primaryQuota.label, t) })
       : t('agents.companion.activeCount', { count: activeCount })}</small>
   </button>
 }

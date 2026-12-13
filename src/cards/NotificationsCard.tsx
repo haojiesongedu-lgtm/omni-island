@@ -82,7 +82,7 @@ export function NoticesCard({ notices, id, open, go, active }: {
   return <div className="notice-layout">
     <div className="notice-options">{filters.map((key, i) =>
       <button key={key} aria-pressed={filter === i} onClick={() => setFilter(i)}>{t(key)}</button>)}
-      <button aria-pressed={dnd} onClick={() => setDnd(!dnd)}>{locale === 'zh-CN' ? '免打扰' : 'Do not disturb'}</button>
+      <button aria-pressed={dnd} onClick={() => setDnd(!dnd)}>{t('notice.dnd')}</button>
       <button onClick={() => mark()} disabled={!list.some(n => !n.read)}>{t('notice.readAll')}</button>
     </div>
     <div className="notice-list">{items.length ? items.map(n =>

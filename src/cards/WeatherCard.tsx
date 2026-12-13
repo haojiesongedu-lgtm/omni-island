@@ -31,9 +31,7 @@ export function formatTemp(tempC: number, unit: 'C' | 'F') {
   return `${Math.round(val)}°`
 }
 
-function formatDayLabel(iso: string, idx: number) {
-  if (idx === 0) return '今天'
-  if (idx === 1) return '明天'
+function formatDayLabel(iso: string) {
   const [, m, d] = iso.split('-')
   return `${Number(m)}/${Number(d)}`
 }
@@ -95,7 +93,6 @@ export function WeatherCard({
   onCityChange: (action: CityAction) => void
 }) {
   const { locale, t } = useI18n()
-  const zh = locale === 'zh-CN'
   const { data, loading, error, refresh } = weather
   const { weatherUnit: unit } = prefs
   const [subTab, setSubTab] = useState<'hourly' | 'daily' | 'alerts' | 'details'>('hourly')
@@ -159,7 +156,7 @@ export function WeatherCard({
         </button>
       </div>
 
-      {prefs.weatherCities.length > 1 && <div className="weather-quick-cities" role="group" aria-label={zh ? '快速切换城市' : 'Quick city switch'}>
+      {prefs.weatherCities.length > 1 && <div className="weather-quick-cities" role="group" aria-label={t('weather.city.quickSwitch')}>
         {prefs.weatherCities.map(city => {
           const label = cityLabel(city, prefs.weatherLocations, t('weather.city.auto'))
           const active = city === prefs.weatherCity
@@ -194,7 +191,7 @@ export function WeatherCard({
           <button className={subTab === 'hourly' ? 'active' : ''} onClick={() => setSubTab('hourly')}>{t('weather.forecast.hourly')}</button>
           <button className={subTab === 'daily' ? 'active' : ''} onClick={() => setSubTab('daily')}>{t('weather.forecast.daily')}</button>
           <button className={subTab === 'alerts' ? 'active' : ''} onClick={() => setSubTab('alerts')}>
-            {zh ? '预警' : 'Alerts'}
+            {t('weather.forecast.alerts')}
             {totalAlertCount > 0 && <i className={`weather-alert-dot ${hasSevere ? 'warning' : ''}`} aria-hidden="true" />}
           </button>
           <button className={subTab === 'details' ? 'active' : ''} onClick={() => setSubTab('details')}>{t('weather.forecast.details')}</button>
@@ -229,24 +226,24 @@ export function WeatherCard({
 
       {subTab === 'daily' && <div className="daily-list">
         {data.daily.map((d, idx) => <div className="daily-row" key={d.date}>
-          <span className="daily-date">{idx === 0 ? t('weather.day.today') : idx === 1 ? t('weather.day.tomorrow') : formatDayLabel(d.date, idx)}</span>
+          <span className="daily-date">{idx === 0 ? t('weather.day.today') : idx === 1 ? t('weather.day.tomorrow') : formatDayLabel(d.date)}</span>
           <Icon name={d.code <= 1 ? 'sun' : 'weather'} size={14} />
           <span className="daily-cond">{d.condition}</span>
           <strong className="daily-range">{formatTemp(d.lowC, unit)} ~ {formatTemp(d.highC, unit)}</strong>
         </div>)}
       </div>}
 
-      {subTab === 'alerts' && <div className="weather-alerts-panel" aria-label={zh ? '天气预警与提示' : 'Weather alerts and advisories'}>
+      {subTab === 'alerts' && <div className="weather-alerts-panel" aria-label={t('weather.alerts.panelLabel')}>
         <div className="alert-group-head">
-          <span>{zh ? '权威气象预警' : 'Authoritative Alerts'}</span>
-          <span>{officialAvailable ? (data.authoritativeAlertsSource || 'Official') : (zh ? '不可用' : 'Unavailable')}</span>
+          <span>{t('weather.alerts.official')}</span>
+          <span>{officialAvailable ? (data.authoritativeAlertsSource || t('weather.alerts.officialFallback')) : t('weather.alerts.unavailable')}</span>
         </div>
         {!officialAvailable ? (
           <div className="alert-unavailable" role="status">
-            {data.authoritativeAlertsNote || (zh ? '当前地区暂未接入权威气象预警源，仅展示下方本地阈值提示。' : 'No authoritative alert feed is available for this region.')}
+            {data.authoritativeAlertsNote || t('weather.alerts.officialUnavailable')}
           </div>
         ) : officialAlerts.length === 0 ? (
-          <div className="alert-unavailable">{zh ? '当前无生效的权威气象预警。' : 'No active authoritative alerts.'}</div>
+          <div className="alert-unavailable">{t('weather.alerts.officialEmpty')}</div>
         ) : officialAlerts.map((alert, idx) => (
           <div className={`alert-item ${alert.level}`} key={`official-${idx}`}>
             <div className="alert-item-top">
@@ -258,16 +255,16 @@ export function WeatherCard({
         ))}
 
         <div className="alert-group-head">
-          <span>{zh ? '本地阈值提示（非官方预警）' : 'Local Threshold Advisories'}</span>
+          <span>{t('weather.alerts.local')}</span>
           <span>{localAdvisories.length}</span>
         </div>
         {localAdvisories.length === 0 ? (
-          <div className="alert-unavailable">{zh ? '当前各项指标未触发本地异常阈值。' : 'No local threshold advisories.'}</div>
+          <div className="alert-unavailable">{t('weather.alerts.localEmpty')}</div>
         ) : localAdvisories.map((item, idx) => (
           <div className={`alert-item ${item.level}`} key={`local-${idx}`}>
             <div className="alert-item-top">
               <strong>{item.title}</strong>
-              <span className="alert-tag local">{zh ? '本地阈值' : 'Local'}</span>
+              <span className="alert-tag local">{t('weather.alerts.localTag')}</span>
             </div>
             <p className="alert-desc">{item.description}</p>
           </div>

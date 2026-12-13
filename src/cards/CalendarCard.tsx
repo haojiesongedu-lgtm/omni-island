@@ -15,7 +15,7 @@ import {
   stepWeek,
 } from '../calendarDates'
 import { Icon } from '../icons'
-import type { TranslationKey } from '../i18n'
+import type { createTranslator, TranslationKey } from '../i18n'
 import { useI18n } from '../locale'
 import { message, native } from '../native'
 import type { CalendarEventItem } from '../native'
@@ -58,13 +58,12 @@ export function formatSyncPill(
   syncState: CalendarSyncState,
   nativeSync: boolean,
   lastSyncedAt: number | null,
-  locale: 'zh-CN' | 'en-US',
+  t: ReturnType<typeof createTranslator>,
 ) {
-  const zh = locale === 'zh-CN'
-  if (syncState === 'syncing') return zh ? '同步中…' : 'Syncing…'
-  if (syncState === 'permission_required') return zh ? '需日历权限' : 'Permission needed'
-  if (syncState === 'error') return zh ? '同步失败' : 'Sync failed'
-  const base = nativeSync ? (zh ? 'Mac 日历' : 'Mac Calendar') : (zh ? '本地日程' : 'Local')
+  if (syncState === 'syncing') return t('calendar.sync.syncing')
+  if (syncState === 'permission_required') return t('calendar.sync.permissionRequired')
+  if (syncState === 'error') return t('calendar.sync.error')
+  const base = nativeSync ? t('calendar.source.mac') : t('calendar.sync.local')
   if (lastSyncedAt) {
     return `${base} · ${toLocalTimeStr(lastSyncedAt)}`
   }
@@ -77,7 +76,6 @@ export function CalendarCard({ active, notify, onEditingChange }: {
   onEditingChange?: (editing: boolean) => void
 }) {
   const { locale, t } = useI18n()
-  const zh = locale === 'zh-CN'
   const today = new Date()
   const todayKey = dateKey(today)
 
@@ -241,7 +239,7 @@ export function CalendarCard({ active, notify, onEditingChange }: {
     : t('calendar.day.label', { month: Number(mStr), day: Number(dStr) })
 
   const weekSpanLabel = `${weekGrid.startDate.getMonth() + 1}/${weekGrid.startDate.getDate()} – ${weekGrid.endDate.getMonth() + 1}/${weekGrid.endDate.getDate()}`
-  const syncLabel = formatSyncPill(syncState, Boolean(status?.nativeSync), lastSyncedAt, locale)
+  const syncLabel = formatSyncPill(syncState, Boolean(status?.nativeSync), lastSyncedAt, t)
 
   return <div className="planner-split">
     {/* Left Column: Month / Week Calendar Switcher */}
@@ -253,18 +251,18 @@ export function CalendarCard({ active, notify, onEditingChange }: {
             : weekSpanLabel}
         </strong>
         <div className="month-nav">
-          <div className="cal-view-switch" role="group" aria-label={zh ? '日历视图' : 'Calendar view'}>
+          <div className="cal-view-switch" role="group" aria-label={t('calendar.view.label')}>
             <button className={viewMode === 'month' ? 'active' : ''} aria-pressed={viewMode === 'month'}
-              onClick={() => setViewMode('month')}>{zh ? '月' : 'M'}</button>
+              onClick={() => setViewMode('month')}>{t('calendar.view.month')}</button>
             <button className={viewMode === 'week' ? 'active' : ''} aria-pressed={viewMode === 'week'}
-              onClick={() => setViewMode('week')}>{zh ? '周' : 'W'}</button>
+              onClick={() => setViewMode('week')}>{t('calendar.view.week')}</button>
           </div>
           <button className="month-btn" title={t('calendar.month.todayTitle')} onClick={() => selectDateKey(todayKey)}>
             {t('calendar.month.today')}
           </button>
-          <button className="month-btn" title={viewMode === 'month' ? t('calendar.month.prev') : (zh ? '上一周' : 'Previous week')}
+          <button className="month-btn" title={viewMode === 'month' ? t('calendar.month.prev') : t('calendar.week.prev')}
             onClick={() => viewMode === 'month' ? stepMonth(-1) : stepCalendarWeek(-1)}>‹</button>
-          <button className="month-btn" title={viewMode === 'month' ? t('calendar.month.next') : (zh ? '下一周' : 'Next week')}
+          <button className="month-btn" title={viewMode === 'month' ? t('calendar.month.next') : t('calendar.week.next')}
             onClick={() => viewMode === 'month' ? stepMonth(1) : stepCalendarWeek(1)}>›</button>
         </div>
       </div>
@@ -288,7 +286,7 @@ export function CalendarCard({ active, notify, onEditingChange }: {
           })}
         </div>
       </> : <>
-        <div className="week-strip" role="list" aria-label={zh ? '本周日期' : 'Week days'}>
+        <div className="week-strip" role="list" aria-label={t('calendar.week.daysLabel')}>
           {weekGrid.cells.map((cell, idx) => {
             const count = events.filter(ev => eventOnDay(ev, cell.key)).length
             const isToday = cell.key === todayKey
@@ -304,7 +302,7 @@ export function CalendarCard({ active, notify, onEditingChange }: {
           })}
         </div>
         <div className="week-range-note">
-          <span>{zh ? `本周共 ${events.length} 项日程` : `${events.length} events this week`}</span>
+          <span>{t('calendar.week.count', { count: events.length })}</span>
           <span>{weekGrid.startDate.getFullYear()}</span>
         </div>
       </>}
@@ -335,13 +333,13 @@ export function CalendarCard({ active, notify, onEditingChange }: {
             onChange={e => setDraft({ ...draft, calendarId: e.target.value })}>
             {writableCalendars.map(c => <option key={c.id} value={c.id}>{c.title}</option>)}
           </select>}
-          <select className="island-input" aria-label={zh ? '提醒时间' : 'Reminder'} disabled={draft.allDay}
+          <select className="island-input" aria-label={t('calendar.reminder.label')} disabled={draft.allDay}
             value={draft.reminderMinutes === null ? 'none' : String(draft.reminderMinutes)}
             onChange={e => setDraft({ ...draft, reminderMinutes: e.target.value === 'none' ? null : Number(e.target.value) })}>
-            <option value="none">{zh ? '不提醒' : 'No alert'}</option>
-            <option value="5">{zh ? '提前 5 分钟' : '5m before'}</option>
-            <option value="15">{zh ? '提前 15 分钟' : '15m before'}</option>
-            <option value="30">{zh ? '提前 30 分钟' : '30m before'}</option>
+            <option value="none">{t('calendar.reminder.none')}</option>
+            <option value="5">{t('calendar.reminder.before', { minutes: 5 })}</option>
+            <option value="15">{t('calendar.reminder.before', { minutes: 15 })}</option>
+            <option value="30">{t('calendar.reminder.before', { minutes: 30 })}</option>
           </select>
           <label className="cal-allday">
             <input type="checkbox" checked={draft.allDay}
@@ -383,7 +381,7 @@ export function CalendarCard({ active, notify, onEditingChange }: {
             </span>
             <strong title={topReminder.title}>{topReminder.title}</strong>
           </div>
-          <button className="reminder-dismiss" aria-label={zh ? '忽略此提醒' : 'Dismiss reminder'}
+          <button className="reminder-dismiss" aria-label={t('calendar.reminder.dismiss')}
             onClick={() => setDismissedReminders(prev => [...prev, `${topReminder.id}:${topReminder.startMs}`])}>×</button>
         </div>}
 
