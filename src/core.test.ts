@@ -90,6 +90,13 @@ describe('hover, preferences, theme, and update badge policy', () => {
     expect(visibleCardIds(parsed)).toEqual(['media'])
   })
 
+  it('defaults the collapsed clock to on and keeps an explicit off', () => {
+    expect(initialPreferences.compactClock).toBe(true)
+    expect(parsePreferences(JSON.stringify({ ...initialPreferences, compactClock: false })).compactClock).toBe(false)
+    expect(parsePreferences('{"theme":"light"}').compactClock).toBe(true)
+    expect(parsePreferences('{"compactClock":"no"}').compactClock).toBe(true)
+  })
+
   it('clears blue update badge and compact gear when auto-check is off or update is declined', () => {
     expect(hasPendingUpdateBadge(true, '0.4.0', null)).toBe(true)
     expect(hasPendingUpdateBadge(true, '0.4.0', '0.4.0')).toBe(false)

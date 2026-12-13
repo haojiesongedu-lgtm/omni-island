@@ -107,6 +107,7 @@ ul { padding: 0; list-style: none; }
 .mini-cover { width: 18px; height: 18px; display: grid; place-items: center; border-radius: 5px; object-fit: cover; background: var(--surface); color: var(--secondary); flex-shrink: 0; }
 .silent-brand { font-size: 11px; color: var(--secondary); font-weight: 600; letter-spacing: .01em; }
 .silent-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); }
+.silent-clock { font-variant-numeric: tabular-nums; }
 [data-state="silent"] .compact-expand, .indicator .compact-expand { justify-content: center; }
 [data-screen="mac_notch"][data-state="silent"] .silent-brand { display: none; }
 [data-screen="mac_notch"][data-state="silent"] .silent-dot { margin-right: auto; box-shadow: 164px 0 var(--muted); }

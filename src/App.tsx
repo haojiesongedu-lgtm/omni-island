@@ -188,6 +188,7 @@ export function App() {
   const [inputWarning, setInputWarning] = useState(false)
   const [availableUpdateVersion, setAvailableUpdateVersion] = useState<string | null>(null)
   const [dismissedUpdateVersion, setDismissedUpdateVersion] = useState<string | null>(getDismissedUpdate)
+  const [now, setNow] = useState(() => Date.now())
 
   const island = useRef<HTMLDivElement>(null)
   const compact = useRef<HTMLButtonElement>(null)
@@ -266,6 +267,21 @@ export function App() {
     !!media.session?.playing && prefs.enabledCards.media, !!activeAgent, monitor.high) ?? (pinnedWeather ? 'weather' : pinnedAgent ? 'agent' : null)
   const state = islandState({ detail: locked, expanded, hud: layout === 'hud', activity: !!activity })
   const screen = screenFor(mode, notchWidth)
+
+  useEffect(() => {
+    if (!(layout === 'compact' && state === 'silent' && prefs.compactClock)) return
+    setNow(Date.now())
+    const current = new Date()
+    let interval: number | undefined
+    const timeout = window.setTimeout(() => {
+      setNow(Date.now())
+      interval = window.setInterval(() => setNow(Date.now()), 30_000)
+    }, 60_000 - (current.getSeconds() * 1000 + current.getMilliseconds()))
+    return () => {
+      window.clearTimeout(timeout)
+      window.clearInterval(interval)
+    }
+  }, [layout, state, prefs.compactClock])
 
   const cards = useMemo(() => {
     const ids = visibleCardIds(prefs)
@@ -745,6 +761,8 @@ export function App() {
 
   const quota = low?.quota ?? activeAgent?.primaryQuota ?? pinnedAgent?.primaryQuota
   const live = visible && pageVisible && !indicator && state !== 'silent'
+  const clock = new Date(now)
+  const clockText = `${String(clock.getHours()).padStart(2, '0')}:${String(clock.getMinutes()).padStart(2, '0')}`
   return <I18nProvider mode={prefs.locale}><main className="anchor" data-mode={mode} data-native={native}
     data-theme={resolvedTheme} data-screen={screen} data-state={state} data-live={live}
     data-notch={notchWidth > 0} data-wide-notch={notchWidth > 160}
@@ -758,9 +776,9 @@ export function App() {
           title={t(platformLabelKeys[mode])} onClick={() => {
             if (!passthrough) expand(selected, true)
           }}>
-          {indicator ? <span className="indicator-dots" /> : state === 'silent' ? <>
-            <i className="silent-dot" /><span className="silent-brand">OmniIsland</span>
-          </> : activity === 'media' ? <>
+          {indicator ? <span className="indicator-dots" /> : state === 'silent' ? (prefs.compactClock
+            ? <span className="silent-clock">{clockText}</span>
+            : <><i className="silent-dot" /><span className="silent-brand">OmniIsland</span></>) : activity === 'media' ? <>
             {media.artwork ? <img className="mini-cover" src={media.artwork} alt="" /> :
               <span className="mini-cover"><Icon name="music" size={14} /></span>}
             <Equalizer playing={live} />

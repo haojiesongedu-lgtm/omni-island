@@ -60,6 +60,8 @@ const NEW_KEYS: TranslationKey[] = [
   'media.devices.detecting',
   'media.devices.empty',
   'media.devices.current',
+  'settings.compactClock.label',
+  'settings.compactClock.desc',
 ]
 
 const INTENTIONALLY_SAME: TranslationKey[] = []

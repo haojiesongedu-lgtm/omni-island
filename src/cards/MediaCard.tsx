@@ -19,6 +19,7 @@ export function useMedia() {
   const [connected, setConnected] = useState(false)
   const [session, setSession] = useState<MediaSession | null>(null)
   const [error, setError] = useState('')
+  const [nativeOnly, setNativeOnly] = useState(false)
   const [loading, setLoading] = useState(false)
   const [cover, setCover] = useState<{ key: string; art: string } | null>(null)
   const [accent, setAccent] = useState(DEFAULT_ACCENT)
@@ -89,7 +90,8 @@ export function useMedia() {
 
   function connect() {
     setLoading(native)
-    setError(native ? '' : '请在桌面应用中连接播放器')
+    setError('')
+    setNativeOnly(!native)
     setConnected(true)
   }
 
@@ -99,6 +101,7 @@ export function useMedia() {
     setSession(null)
     setCover(null)
     setError('')
+    setNativeOnly(false)
   }
 
   const control = useCallback(async (action: MediaAction) => {
@@ -134,7 +137,7 @@ export function useMedia() {
     }
   }, [session, controlling])
 
-  return { seek, connected, session, loading, controlling, error, connect, disconnect, control, artwork, accent }
+  return { seek, connected, session, loading, controlling, error, nativeOnly, connect, disconnect, control, artwork, accent }
 }
 
 export function Equalizer({ playing }: { playing: boolean }) {
@@ -148,7 +151,7 @@ function time(seconds: number | null) {
 
 export function MediaCard({ media, companion }: { media: ReturnType<typeof useMedia>; companion?: ReactNode }) {
   const { t } = useI18n()
-  const { session, error, connected, loading, controlling, connect, disconnect, control, artwork } = media
+  const { session, error, nativeOnly, connected, loading, controlling, connect, disconnect, control, artwork } = media
   const currentKey = sessionTrackKey(session)
 
   const [preview, setPreview] = useState<number | null>(null)
@@ -267,7 +270,7 @@ export function MediaCard({ media, companion }: { media: ReturnType<typeof useMe
       <div className="media-col">
         {!session ? <>
           <div className="track-title">{loading ? t('media.empty.searching') : t('media.empty.noSession')}</div>
-          <p className="media-hint">{error || (connected ? t('media.empty.hintConnected') : t('media.empty.hintDisconnected'))}</p>
+          <p className="media-hint">{error || (nativeOnly ? t('media.nativeOnly') : connected ? t('media.empty.hintConnected') : t('media.empty.hintDisconnected'))}</p>
           <div className="media-controls">
             <button className="pill-btn media-connect" onClick={connected ? disconnect : connect}>{connected ? t('media.disconnect') : t('media.connect')}</button>
             <button className={`media-tool-btn ${rightMode === 'devices' ? 'active' : ''}`}

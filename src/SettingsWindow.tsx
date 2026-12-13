@@ -392,6 +392,15 @@ export function SettingsWindow() {
               <option value="en-US">{t('settings.language.en')}</option>
             </select>
           </div>
+
+          <div className="field-row">
+            <div>
+              <strong>{t('settings.compactClock.label')}</strong>
+              <p>{t('settings.compactClock.desc')}</p>
+            </div>
+            <input type="checkbox" checked={prefs.compactClock}
+              onChange={e => commitPrefs({ ...prefs, compactClock: e.target.checked })} />
+          </div>
         </div>
       </section>}
 
