@@ -150,6 +150,7 @@ export interface AgentUsage {
   id: string
   name: string
   installed: boolean
+  sourceKind?: 'desktop' | 'cli' | 'none'
   status: 'active' | 'idle' | 'not_found' | 'unknown'
   todaySessions: number | null
   totalTokens: number | null

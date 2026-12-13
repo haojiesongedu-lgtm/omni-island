@@ -68,6 +68,10 @@ export function ClipboardCard({ active, notify, onSearch }: { onSearch: (active:
   const [error, setError] = useState('')
   const [query, setQuery] = useState('')
   const revision = useRef(0)
+  const searchLock = useRef(onSearch)
+  searchLock.current = onSearch
+
+  useEffect(() => () => searchLock.current(false), [active])
 
   useEffect(() => {
     if (!active || !native) return
@@ -133,8 +137,15 @@ export function ClipboardCard({ active, notify, onSearch }: { onSearch: (active:
       </div>
     </div>
     <div className="clip-search">
-      <input className="clip-search-input" type="search" onFocus={() => onSearch(true)} value={query} placeholder={TEXT.searchPlaceholder}
-        aria-label={TEXT.searchPlaceholder} onChange={event => setQuery(event.target.value)} />
+      <input className="clip-search-input" type="search" onFocus={() => onSearch(true)} onBlur={() => onSearch(false)}
+        value={query} placeholder={TEXT.searchPlaceholder}
+        aria-label={TEXT.searchPlaceholder} onChange={event => setQuery(event.target.value)}
+        onKeyDown={event => {
+          if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
+          event.preventDefault()
+          if (query) setQuery('')
+          else event.currentTarget.blur()
+        }} />
       {query ? <button className="pill-btn small" onClick={() => setQuery('')}>{TEXT.searchClear}</button> : null}
     </div>
     <p className="clip-privacy" role="status">{error || snapshot.error || t('clipboard.privacy')}</p>

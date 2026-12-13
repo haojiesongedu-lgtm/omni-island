@@ -126,8 +126,8 @@ const allCards = defineCards<CardsContext, IslandCardId>(
   },
   {
     id: 'notifications', title: '通知中心', icon: 'bell',
-    render: c => <NoticesCard notices={c.notices} id={c.detail?.kind === 'notice' ? c.detail.id : undefined}
-      go={c.go} open={id => c.openDetail({ kind: 'notice', id })} />,
+    render: (c, active) => <NoticesCard notices={c.notices} id={c.detail?.kind === 'notice' ? c.detail.id : undefined}
+      active={active} go={c.go} open={id => c.openDetail({ kind: 'notice', id })} />,
   },
   {
     id: 'monitor', title: '系统监控', icon: 'pulse',

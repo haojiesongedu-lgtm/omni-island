@@ -6,10 +6,6 @@ import { native } from '../native'
 import type { AgentsUsageSnapshot, AgentUsage } from '../native'
 import './agents-brimdeck.css'
 
-type AgentUsageWithSource = AgentUsage & {
-  sourceKind?: 'desktop' | 'cli' | 'none'
-}
-
 export function useAgentsUsage(active: boolean) {
   const [data, setData] = useState<AgentsUsageSnapshot | null>(null)
   const [loading, setLoading] = useState(false)
@@ -79,7 +75,7 @@ function formatCompactTokens(tokens: number | null | undefined) {
   return String(tokens)
 }
 
-function originLabel(agent: AgentUsageWithSource, locale: 'zh-CN' | 'en-US') {
+function originLabel(agent: AgentUsage, locale: 'zh-CN' | 'en-US') {
   const zh = locale === 'zh-CN'
   if (agent.sourceKind === 'desktop') return zh ? '桌面端' : 'Desktop'
   if (agent.sourceKind === 'cli') return 'CLI'
@@ -92,8 +88,9 @@ export function AgentsCard({ usage, id, onOpen }: { usage: ReturnType<typeof use
   const zh = locale === 'zh-CN'
 
   const [page, setPage] = useState(0)
-  const agents = (data?.agents ?? []) as AgentUsageWithSource[]
+  const agents = data?.agents ?? []
   const pages = Math.ceil(agents.length / 4)
+  const visibleAgents = agents.slice(page * 4, page * 4 + 4)
   const detail = agents.find(a => a.id === id)
 
   if (detail) return <div className="reading detail-content">
@@ -128,8 +125,9 @@ export function AgentsCard({ usage, id, onOpen }: { usage: ReturnType<typeof use
       </button>
     </div>
     {!data ? <p className="empty-note">{loading ? t('agents.empty.scanning') : t('agents.empty.none')}</p> :
-      <div className="agents-brim-columns">
-        {agents.slice(page * 4, page * 4 + 4).map(agent => {
+      <div className="agents-brim-columns"
+        style={{ gridTemplateColumns: `repeat(${Math.min(4, Math.max(1, visibleAgents.length))}, minmax(0, 1fr))` }}>
+        {visibleAgents.map(agent => {
           const quotas = [agent.primaryQuota, agent.secondaryQuota].filter((q): q is NonNullable<typeof q> => Boolean(q))
           return <button data-agent={agent.id} onClick={() => onOpen(agent.id)} className="agent-col" key={agent.id}>
             <div className="agent-col-head">
