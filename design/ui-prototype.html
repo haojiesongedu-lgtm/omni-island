@@ -976,7 +976,7 @@
       </div>
       <span class="dock-sep"></span>
       <div class="dock-group">
-        <button class="dock-btn active" data-trigger="hover">悬停展开（BrimDeck 默认）</button>
+        <button class="dock-btn active" data-trigger="hover">悬停展开（默认）</button>
         <button class="dock-btn" data-trigger="click">点击展开</button>
         <button class="dock-btn" data-trigger="passthrough">鼠标穿透</button>
       </div>
@@ -1026,7 +1026,7 @@
       }
     }));
 
-    // BrimDeck-style hover expand (150ms dwell) + leave collapse (260ms grace)
+    // Hover expand (150ms dwell) + leave collapse (260ms grace)
     island.addEventListener('mouseenter', () => {
       clearTimeout(hoverCloseTimer);
       if (triggerMode !== 'hover') return;

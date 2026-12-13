@@ -276,7 +276,7 @@ button.top-icon-btn:hover, .icon-btn:hover { background: var(--surface); color: 
 .pill-btn.primary:hover:enabled { filter: brightness(1.08); }
 .pill-btn.danger { background: rgba(248, 113, 113, .18); color: var(--red); border-color: rgba(248, 113, 113, .3); }
 
-/* BrimDeck-Inspired Pro Weather Card */
+/* Pro Weather Card */
 .weather-pro { height: 100%; display: grid; grid-template-columns: 222px minmax(0, 1fr); gap: 16px; }
 .weather-left { display: flex; flex-direction: column; justify-content: space-between; padding-right: 14px; border-right: 1px solid var(--border); min-width: 0; }
 .weather-left-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
@@ -335,7 +335,7 @@ button.top-icon-btn:hover, .icon-btn:hover { background: var(--surface); color: 
 .city-pill.result small { font-size: 10px; color: var(--muted); }
 .city-del { font-size: 13px; opacity: .75; margin-left: 2px; }
 
-/* BrimDeck-Inspired Planner (Month Grid + Agenda) */
+/* Planner (Month Grid + Agenda) */
 .planner-split { height: 100%; display: grid; grid-template-columns: 224px minmax(0, 1fr); gap: 14px; }
 .month-panel { display: flex; flex-direction: column; gap: 5px; padding-right: 12px; border-right: 1px solid var(--border); }
 .month-head { display: flex; align-items: center; justify-content: space-between; font-size: 12.5px; }
@@ -377,7 +377,7 @@ button.top-icon-btn:hover, .icon-btn:hover { background: var(--surface); color: 
 .cal-editor-foot { display: flex; align-items: center; justify-content: space-between; }
 .cal-editor-right { display: flex; gap: 6px; margin-left: auto; }
 
-/* Agent Usage Card (BrimDeck-Inspired Quota Bars) */
+/* Agent Usage Card (Quota Bars) */
 .agents-pane { height: 100%; display: flex; flex-direction: column; gap: 7px; }
 .agent-page { font: 11px var(--mono); padding: 4px 8px; background: var(--surface); border-radius: 8px; margin-left: auto; margin-right: 6px; }
 .agents-toolbar { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; color: var(--secondary); }
@@ -401,7 +401,7 @@ button.top-icon-btn:hover, .icon-btn:hover { background: var(--surface); color: 
 .platform-note { color: var(--muted); font-size: 10.5px; }
 
 /* ============================================================
-   STANDALONE SETTINGS WINDOW (Minimalist BrimDeck / macOS Style)
+   STANDALONE SETTINGS WINDOW (Minimalist macOS Style)
 ============================================================ */
 body.settings-body { background: var(--settings-bg); color: var(--text); }
 .settings-shell { display: grid; grid-template-columns: 188px minmax(0, 1fr); height: 100vh; background: var(--settings-bg); color: var(--text); }
@@ -443,7 +443,7 @@ body.settings-body { background: var(--settings-bg); color: var(--text); }
 .mini-btn:hover:enabled { background: var(--surface); color: var(--text); }
 .switch { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: var(--muted); margin-left: 6px; cursor: pointer; }
 
-/* Sleek macOS / BrimDeck pill toggle */
+/* Sleek macOS pill toggle */
 .settings-shell input[type="checkbox"] {
   appearance: none; -webkit-appearance: none;
   width: 34px; height: 19px; border-radius: 999px;

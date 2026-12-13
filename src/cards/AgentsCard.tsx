@@ -5,7 +5,7 @@ import { useI18n } from '../locale'
 import { native } from '../native'
 import type { AgentsUsageSnapshot, AgentUsage } from '../native'
 import type { createTranslator, TranslationKey } from '../i18n'
-import './agents-brimdeck.css'
+import './agents-columns.css'
 
 export function useAgentsUsage(active: boolean) {
   const [data, setData] = useState<AgentsUsageSnapshot | null>(null)
