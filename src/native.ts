@@ -139,6 +139,7 @@ export interface CalendarUpsertPayload {
 }
 
 export interface AgentQuota {
+  expiresAtMs: number
   label: string
   usedPercent: number
   remainingPercent: number
@@ -154,6 +155,7 @@ export interface AgentUsage {
   status: 'active' | 'idle' | 'not_found' | 'unknown'
   todaySessions: number | null
   totalTokens: number | null
+  quotaScope?: string | null
   primaryQuota: AgentQuota | null
   secondaryQuota: AgentQuota | null
   lastActiveMs: number | null

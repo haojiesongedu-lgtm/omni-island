@@ -140,3 +140,28 @@
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
+
+/* Fit two windows plus the token footer within the existing notch inset. */
+.agents-brim-columns {
+  grid-template-columns: repeat(auto-fit, minmax(min(136px, 100%), 1fr));
+  grid-auto-rows: minmax(128px, 1fr);
+  overflow-y: auto;
+}
+.agent-col { padding: 2px 8px; gap: 3px; line-height: 1.15; }
+.agent-col-body { gap: 4px; }
+.brim-quota { gap: 1px; }
+.agent-col-foot { padding-top: 3px; gap: 1px; }
+.agent-foot-row strong, .brim-quota-pct { white-space: nowrap; }
+.agent-foot-row span, .agents-toolbar > span, .agent-col .agent-origin-pill {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.agent-col .agent-origin-pill { max-width: 52%; }
+.agents-toolbar button { flex-shrink: 0; }
+.anchor .expanded-view:has(#panel-agents:not([hidden])) {
+  gap: 6px;
+  padding-bottom: 10px;
+}
+.anchor .agents-pane { gap: 4px; }

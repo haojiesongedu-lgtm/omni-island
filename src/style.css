@@ -513,3 +513,6 @@ body.settings-body { background: var(--settings-bg); color: var(--text); }
   .anchor :is(.expanded-view, .compact-view, .hud-view) { transition: opacity .12s ease !important; }
   .hud-track span { width: 100%; }
 }
+.notice-list small { white-space: nowrap; }
+.notice-layout { min-height: 0; overflow-y: auto; }
+.notice-options button { overflow-wrap: anywhere; }

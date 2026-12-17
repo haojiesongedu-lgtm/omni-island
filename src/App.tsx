@@ -253,18 +253,20 @@ export function App() {
     }
   }, [prefs.autoCheckUpdate])
 
-  const hasUpdateBadge = hasPendingUpdateBadge(prefs.autoCheckUpdate, availableUpdateVersion, dismissedUpdateVersion)
+  const pendingUpdate = hasPendingUpdateBadge(prefs.autoCheckUpdate, availableUpdateVersion, dismissedUpdateVersion)
 
   const enabledAgents = prefs.enabledCards.agents ? agents.data?.agents ?? [] : []
   const low = lowQuota(enabledAgents)
   const activeAgent = enabledAgents.find(a => a.status === 'active')
-  const pinnedAgent = prefs.compactDisplay === 'agents' ? enabledAgents.find(a => a.primaryQuota) : undefined
+  const pinnedAgent = prefs.compactDisplay === 'agents' ? enabledAgents.find(a => a.primaryQuota || a.secondaryQuota) : undefined
   const pinnedWeather = prefs.compactDisplay === 'weather' && prefs.enabledCards.weather ? weather.data : null
-  const notices = useNotices(hasUpdateBadge ? availableUpdateVersion : null, low)
+  const notices = useNotices(pendingUpdate ? availableUpdateVersion : null, enabledAgents)
+  const hasUpdateBadge = pendingUpdate && !notices.dnd
   const monitor = useMonitor(visible && pageVisible && prefs.enabledCards.monitor,
     expanded && selected === 'monitor', detail?.kind === 'monitor')
-  const activity = activityFor(!!low || hasUpdateBadge || (prefs.enabledCards.notifications && notices.unread > 0),
-    !!media.session?.playing && prefs.enabledCards.media, !!activeAgent, monitor.high) ?? (pinnedWeather ? 'weather' : pinnedAgent ? 'agent' : null)
+  const activity = activityFor(hasUpdateBadge || (prefs.enabledCards.notifications && notices.unread > 0),
+    !!media.session?.playing && prefs.enabledCards.media, !!activeAgent, prefs.enabledCards.monitor && monitor.high,
+    pinnedWeather ? 'weather' : pinnedAgent ? 'agent' : null, !!low, notices.dnd)
   const state = islandState({ detail: locked, expanded, hud: layout === 'hud', activity: !!activity })
   const screen = screenFor(mode, notchWidth)
 
@@ -334,12 +336,18 @@ export function App() {
 
   const seenNotice = useRef('')
   useEffect(() => {
-    const n = notices.list[0]
-    if (!n || seenNotice.current === n.id || !prefs.enabledCards.notifications) return
+    const n = notices.latest
+    if (notices.dnd && hud.warning) {
+      window.clearTimeout(hudTimeout.current)
+      setHud(prev => ({ text: '', serial: prev.serial }))
+      setLayout(returnTo.current)
+    }
+    if (!n || seenNotice.current === n.id) return
     seenNotice.current = n.id
+    if (n.read || notices.dnd || !prefs.enabledCards.notifications) return
     showHud(n.agent ? t('notice.low', { name: n.agent, value: n.value })
       : t('notice.new', { version: n.value }), undefined, true)
-  }, [notices.list, prefs.enabledCards.notifications, showHud, t])
+  }, [notices.latest, notices.dnd, hud.warning, prefs.enabledCards.notifications, showHud, t])
 
   const notify = showHud
   const dwell = useMemo(() => createDwell(phase => {
@@ -467,7 +475,7 @@ export function App() {
         if (payload === 'open') {
           setManual(true)
           change('expanded')
-          requestAnimationFrame(() => document.getElementById(`tab-${latest.current.selected}`)?.focus())
+          requestAnimationFrame(() => { if (!latest.current.locked) document.getElementById(`tab-${latest.current.selected}`)?.focus() })
         } else if (!latest.current.picking && !latest.current.modalBusy && !dragOrigin.current) {
           change('compact')
         }
@@ -575,7 +583,7 @@ export function App() {
     change('expanded')
     dwell.cancel()
     if (native) void invoke('window_engage').catch(() => setInputWarning(true))
-    requestAnimationFrame(() => document.getElementById(`tab-${card}`)?.focus())
+    requestAnimationFrame(() => { if (!latest.current.locked) document.getElementById(`tab-${card}`)?.focus() })
   }
 
   function collapse() {
@@ -614,7 +622,7 @@ export function App() {
   }
 
   function onKeyDown(event: KeyboardEvent<HTMLElement>) {
-    if (event.nativeEvent.isComposing || event.defaultPrevented) return
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.defaultPrevented) return
     if (event.key === 'Escape' && layout !== 'compact' && !calendarRequesting && !picking) {
       event.preventDefault()
       if (locked) back()
@@ -670,7 +678,7 @@ export function App() {
 
   useEffect(() => {
     const element = island.current
-    if (!element || !expanded || busy) return
+    if (!element || !expanded || busy || locked) return
     let scrollingUntil = 0
     function onWheel(event: WheelEvent) {
       if (event.ctrlKey) return
@@ -686,7 +694,7 @@ export function App() {
     }
     element.addEventListener('wheel', onWheel, { passive: false })
     return () => element.removeEventListener('wheel', onWheel)
-  }, [expanded, busy, wheelPager])
+  }, [expanded, busy, locked, wheelPager])
 
   function onTabKey(event: KeyboardEvent<HTMLButtonElement>, index: number) {
     const target = tabTarget(event.key, index, cards.length)
@@ -759,7 +767,8 @@ export function App() {
     floating_window: 'app.platform.floatingWindow',
   }
 
-  const quota = low?.quota ?? activeAgent?.primaryQuota ?? pinnedAgent?.primaryQuota
+  const displayedAgent = pinnedAgent ?? activeAgent
+  const quota = activity === 'quota' ? low?.quota : displayedAgent?.primaryQuota ?? displayedAgent?.secondaryQuota
   const live = visible && pageVisible && !indicator && state !== 'silent'
   const clock = new Date(now)
   const clockText = `${String(clock.getHours()).padStart(2, '0')}:${String(clock.getMinutes()).padStart(2, '0')}`
@@ -787,9 +796,9 @@ export function App() {
             <span className="compact-metric">{formatTemp(pinnedWeather.tempC, prefs.weatherUnit)}</span>
           </> : activity === 'load' ? <>
             <LoadIcon /><span className="compact-metric">{Math.round(Math.max(monitor.sample?.cpu ?? 0, monitor.sample?.memory ?? 0))}%</span>
-          </> : activity === 'agent' || low ? <>
+          </> : activity === 'agent' || activity === 'quota' ? <>
             <Icon name="agents" /><span className="compact-metric">
-              <i className={quota && quota.remainingPercent <= 15 ? 'agent-dot critical' : 'agent-dot active'} />
+              <i className={activity === 'quota' && quota && quota.remainingPercent <= 15 ? 'agent-dot critical' : 'agent-dot active'} />
               {quota ? Math.round(quota.remainingPercent) + '%' : t('desk.activity')}
             </span>
           </> : <>
@@ -818,7 +827,7 @@ export function App() {
 
       <div className="expanded-view" inert={!expanded} aria-hidden={!expanded}>
         <div className="exp-top-nav">
-          {locked && <button className="back-btn" onClick={back} data-detail-back>
+          {locked && <button className="back-btn" onMouseDown={event => event.preventDefault()} onClick={back} data-detail-back>
             <Icon name="back" size={14} />{t('desk.back')}</button>}
           <div hidden={locked} className="card-tabs" role="tablist" aria-label={t('app.tabs.label')}>
             {cards.map((card, index) => {

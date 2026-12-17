@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react'
+import { crossings } from '../islandState'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useI18n } from '../locale'
 import { Icon } from '../icons'
-import type { lowQuota } from '../islandState'
+import type { AgentUsage } from '../native'
 import type { ResolvedLocale, TranslationKey } from '../i18n'
 
 interface Notice {
@@ -30,26 +31,28 @@ export function unreadCount(list: readonly Notice[], dnd: boolean) {
   return dnd ? 0 : list.filter(n => !n.read).length
 }
 
-export function useNotices(version: string | null, low: ReturnType<typeof lowQuota>) {
+export function useNotices(version: string | null, agents: AgentUsage[]) {
   const [list, setList] = useState<Notice[]>([])
   const [dnd, setDnd] = useState(readDnd)
-  const agent = low?.agent.name
-  const percent = low && Math.round(low.quota.remainingPercent)
-  const reset = low?.quota.resetAtMs
+  const previous = useRef(new Map<string, number>())
+  const versions = useRef(new Set<string>())
+  const serial = useRef(0)
   useEffect(() => {
-    const incoming: Notice[] = []
-    if (version) incoming.push({ id: 'update-' + version, value: version, at: Date.now(), read: false })
-    if (agent && percent !== undefined) incoming.push({
-      id: [agent, reset, percent <= 15 ? 'critical' : 'low'].join('-'), agent,
-      value: String(percent), at: Date.now(), read: false,
-    })
-    setList(old => [...incoming.filter(n => !old.some(o => o.id === n.id)),
-      ...old.filter(n => n.agent || n.value === version)].slice(0, 30))
-  }, [version, agent, percent, reset])
+    const at = Date.now()
+    const incoming: Notice[] = crossings(previous.current, agents).map(event => ({
+      ...event, id: 'quota-' + ++serial.current, at, read: dnd,
+    }))
+    if (version && !versions.current.has(version)) {
+      versions.current.add(version)
+      incoming.push({ id: 'update-' + version, value: version, at, read: dnd })
+    }
+    if (incoming.length) setList(old => [...incoming, ...old].slice(0, 30))
+  }, [version, agents, dnd])
   useEffect(() => { writeDnd(dnd) }, [dnd])
+  const visible = list.filter(n => n.agent || n.value === version)
   const mark = useCallback((id?: string) =>
     setList(old => old.map(n => !id || n.id === id ? { ...n, read: true } : n)), [])
-  return { list, mark, dnd, setDnd, unread: unreadCount(list, dnd) }
+  return { list: visible, latest: list[0], mark, dnd, setDnd, unread: unreadCount(visible, dnd) }
 }
 
 export function NoticesCard({ notices, id, open, go, active }: {

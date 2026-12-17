@@ -14,6 +14,10 @@ describe('desktop presentation', () => {
   })
 
   it('orders concurrent activities and treats unknown quotas as absent', () => {
+    expect(activityFor(true, true, true, true, 'weather', true, true)).toBe('weather')
+    expect(activityFor(true, true, true, true, null, true, true)).toBe('media')
+    expect(activityFor(true, true, true, true, 'agent', true)).toBe('quota')
+    expect(activityFor(false, true, true, true, 'agent')).toBe('agent')
     expect(activityFor(true, true, true, true)).toBe('alert')
     expect(activityFor(false, true, true, true)).toBe('media')
     expect(activityFor(false, false, true, true)).toBe('agent')
@@ -21,7 +25,7 @@ describe('desktop presentation', () => {
     expect(activityFor(false, false, false, false)).toBeNull()
     const agent = { primaryQuota: null, secondaryQuota: null } as AgentUsage
     expect(lowQuota([agent])).toBeUndefined()
-    const quota = { remainingPercent: 25, label: '', usedPercent: 75, resetAtMs: null, resetLabel: null }
+    const quota = { expiresAtMs: 100, remainingPercent: 25, label: '', usedPercent: 75, resetAtMs: null, resetLabel: null }
     expect(lowQuota([{ ...agent, secondaryQuota: quota }])?.quota).toEqual(quota)
     expect(lowQuota([{ ...agent, primaryQuota: { ...quota, remainingPercent: 0 }, secondaryQuota: quota }])?.quota.remainingPercent).toBe(0)
   })

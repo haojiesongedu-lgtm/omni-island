@@ -10,6 +10,7 @@ use std::time::SystemTime;
 #[serde(rename_all = "camelCase")]
 pub struct AgentQuota {
     pub label: String,
+    pub expires_at_ms: i64,
     pub used_percent: f64,
     pub remaining_percent: f64,
     pub reset_at_ms: Option<i64>,
@@ -26,6 +27,7 @@ pub struct AgentUsage {
     pub status: String,
     pub today_sessions: Option<u32>,
     pub total_tokens: Option<u64>,
+    pub quota_scope: Option<String>,
     pub primary_quota: Option<AgentQuota>,
     pub secondary_quota: Option<AgentQuota>,
     pub last_active_ms: Option<i64>,
@@ -159,18 +161,19 @@ struct RateLimits {
     secondary: Option<RateWindow>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 struct RateWindow {
     used_percent: Option<f64>,
     window_minutes: Option<i64>,
     resets_at: Option<i64>,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct CodexSession {
     started: Option<i64>,
     last_activity: Option<i64>,
     account: Option<String>,
+    ambiguous: bool,
     counts: Vec<(i64, u64)>,
     quotas: [Option<(i64, RateWindow)>; 2],
 }
@@ -179,12 +182,14 @@ impl CodexSession {
     fn ingest(&mut self, line: CodexLine, at: Option<i64>) -> Option<String> {
         let payload = line.payload;
         if line.kind == "session_meta" {
+            let prior_activity = self.last_activity.is_some();
             self.started = self.started.min(at).or(self.started).or(at);
             self.last_activity = self.last_activity.max(at);
-            self.account = payload
+            let account = payload
                 .creator_account_id
-                .filter(|id| !id.is_empty())
-                .or(self.account.take());
+                .filter(|id| !id.trim().is_empty());
+            self.ambiguous |= prior_activity && self.account != account;
+            self.account = account;
             return payload.id.or(payload.session_id);
         }
         if line.kind != "event_msg" || payload.kind.as_deref() != Some("token_count") {
@@ -230,6 +235,7 @@ impl CodexSession {
             .or(self.started)
             .or(other.started);
         self.last_activity = self.last_activity.max(other.last_activity);
+        self.ambiguous |= other.ambiguous || (self.account != other.account && self.account.is_some());
         self.account = self.account.take().or(other.account);
         self.counts.extend(other.counts);
         for (current, incoming) in self.quotas.iter_mut().zip(other.quotas) {
@@ -261,7 +267,11 @@ impl CodexSession {
 fn read_codex_session(reader: impl BufRead, now: i64) -> (Option<String>, CodexSession) {
     let mut id = None;
     let mut session = CodexSession::default();
-    for line in reader.lines().map_while(Result::ok) {
+    for line in reader.lines() {
+        let Ok(line) = line else {
+            session.ambiguous = true;
+            break;
+        };
         if !line.contains("session_meta") && !line.contains("token_count") {
             continue;
         }
@@ -297,6 +307,8 @@ fn quota(window: &(i64, RateWindow), now: i64, label: &str, minutes: i64) -> Opt
     };
     Some(AgentQuota {
         label: label.into(),
+        expires_at_ms: reset.map_or(i64::MAX, |at| at.timestamp_millis())
+            .min(at.saturating_add(minutes * 60_000)),
         used_percent: used,
         remaining_percent: 100.0 - used,
         reset_at_ms: reset.map(|at| at.timestamp_millis()),
@@ -308,8 +320,8 @@ fn quota(window: &(i64, RateWindow), now: i64, label: &str, minutes: i64) -> Opt
     })
 }
 
-fn codex_usage(
-    sessions: &HashMap<String, CodexSession>,
+fn codex_usage<K: Ord>(
+    sessions: &HashMap<K, CodexSession>,
     readable: bool,
     installed: bool,
     today_start: i64,
@@ -325,15 +337,16 @@ fn codex_usage(
         })
         .max_by(|(a, _), (b, _)| a.cmp(b));
     let last_active_ms = latest.map(|((at, _), _)| at);
-    let (primary, secondary) = latest.map_or((None, None), |((_, id), session)| {
-        let same_account = |other_id: &String, other: &CodexSession| match &session.account {
-            Some(account) => other.account.as_ref() == Some(account),
-            None => other_id == id,
-        };
+    let account = latest.and_then(|((at, _), session)| {
+        let account = session.account.as_ref()?;
+        (readable && sessions.values().filter(|s| s.last_activity == Some(at))
+            .all(|s| !s.ambiguous && s.account.as_ref() == Some(account))).then_some(account)
+    });
+    let (primary, secondary) = account.map_or((None, None), |account| {
         let latest_quota = |index: usize| {
             sessions
                 .iter()
-                .filter(|(other_id, other)| same_account(other_id, other))
+                .filter(|(_, s)| !s.ambiguous && s.account.as_ref() == Some(account))
                 .filter_map(|(_, s)| s.quotas[index].as_ref())
                 .max_by_key(|(at, _)| *at)
         };
@@ -366,6 +379,12 @@ fn codex_usage(
         last_active_ms,
         now,
     );
+    // Correlate samples only within this process, without exposing account IDs.
+    agent.quota_scope = account.map(|id| {
+        use std::hash::{BuildHasher, RandomState};
+        static KEY: std::sync::LazyLock<RandomState> = std::sync::LazyLock::new(RandomState::new);
+        format!("{:016x}", KEY.hash_one(id))
+    });
     agent.primary_quota = primary;
     agent.secondary_quota = secondary;
     agent
@@ -388,8 +407,9 @@ fn scan_codex(home: Option<&Path>, now: i64) -> AgentUsage {
                 .earliest()
         })
         .map_or(now, |dt| dt.timestamp_millis());
-    let mut sessions: HashMap<String, CodexSession> = HashMap::new();
+    let mut sessions: HashMap<(Option<String>, String), CodexSession> = HashMap::new();
     let mut readable = false;
+    let mut incomplete = false;
     if let Some(codex) = codex {
         let root = codex.join("sessions");
         let mut files = Vec::new();
@@ -399,17 +419,20 @@ fn scan_codex(home: Option<&Path>, now: i64) -> AgentUsage {
             .filter(|(ms, _)| *ms >= today_start.min(now - ONE_WEEK * 60_000))
         {
             let Ok(file) = File::open(&path) else {
+                incomplete = true;
                 continue;
             };
             let (id, session) = read_codex_session(BufReader::new(file), now);
+            incomplete |= session.ambiguous;
             if session.last_activity.is_some() {
                 readable = true;
                 let id = id.unwrap_or_else(|| path.to_string_lossy().into_owned());
-                sessions.entry(id).or_default().merge(session);
+                let key = (session.account.clone(), id);
+                sessions.entry(key).or_default().merge(session);
             }
         }
     }
-    let mut agent = codex_usage(&sessions, readable, installed, today_start, now);
+    let mut agent = codex_usage(&sessions, readable && !incomplete, installed, today_start, now);
     agent.source_kind = resolve_source_kind(has_desktop, has_cli).into();
     agent
 }
@@ -555,6 +578,7 @@ fn usage(
         status: status.into(),
         today_sessions,
         total_tokens,
+        quota_scope: None,
         primary_quota: None,
         secondary_quota: None,
         last_active_ms,
@@ -764,7 +788,7 @@ mod tests {
         assert_eq!(report.status, "active");
         assert!(report.primary_quota.is_none());
         assert_eq!(
-            codex_usage(&HashMap::new(), false, true, day, now).status,
+            codex_usage(&HashMap::<String, _>::new(), false, true, day, now).status,
             "unknown"
         );
 
@@ -810,6 +834,14 @@ mod tests {
         assert_eq!(secondary.remaining_percent, 100.0);
         assert_eq!(secondary.reset_at_ms, None);
 
+        let failed = codex_usage(&sessions, false, true, day, now);
+        assert!(failed.primary_quota.is_none() && failed.secondary_quota.is_none());
+        let mut unknown = sessions.clone();
+        unknown.get_mut("b").unwrap().account = None;
+        let hidden = codex_usage(&unknown, true, true, day, now);
+        assert!(hidden.primary_quota.is_none() && hidden.secondary_quota.is_none());
+        assert!(hidden.quota_scope.is_none());
+        assert_eq!(secondary.expires_at_ms, day + (8 + ONE_WEEK) * 60_000);
         let after_reset = codex_usage(&sessions, true, true, day, primary.reset_at_ms.unwrap());
         assert!(after_reset.primary_quota.is_none());
         assert!(after_reset.secondary_quota.is_some());

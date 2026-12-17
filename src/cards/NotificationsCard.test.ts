@@ -1,3 +1,5 @@
+import { crossings, freshAgent } from '../islandState'
+import type { AgentUsage } from '../native'
 import { afterEach, describe, expect, it } from 'vitest'
 import { DND_KEY, readDnd, relativeTime, unreadCount, writeDnd } from './NotificationsCard'
 
@@ -71,5 +73,27 @@ describe('do not disturb', () => {
     stubStorage({}, true)
     expect(readDnd()).toBe(false)
     expect(() => writeDnd(true)).not.toThrow()
+  })
+})
+
+describe('local quota snapshots', () => {
+  const sample = (remainingPercent: number, quotaScope = 'a', resetAtMs = 200) => ({
+    id: 'codex', name: 'Codex', quotaScope,
+    primaryQuota: { remainingPercent, label: '5h', resetAtMs, expiresAtMs: 150 },
+  } as AgentUsage)
+
+  it('requires an observed crossing per account and reset window', () => {
+    const previous = new Map<string, number>()
+    const count = (value: number, scope?: string, reset?: number) =>
+      crossings(previous, [sample(value, scope, reset)]).length
+    expect([count(20), count(26), count(25, 'b'), count(25), count(15), count(0)]).toEqual([0, 0, 0, 1, 0, 0])
+    expect([count(80), count(10, 'a', 300), count(24)]).toEqual([0, 0, 1])
+  })
+
+  it('expires at the first deadline and drops unidentified accounts', () => {
+    expect(freshAgent(sample(0), 149).primaryQuota?.remainingPercent).toBe(0)
+    expect(freshAgent(sample(0), 150).primaryQuota).toBeNull()
+    expect(freshAgent(sample(100, 'a', 110), 110).primaryQuota).toBeNull()
+    expect(freshAgent(sample(23, ''), 10).primaryQuota).toBeNull()
   })
 })

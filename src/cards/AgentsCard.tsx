@@ -1,5 +1,6 @@
+import { freshAgent } from '../islandState'
 import { invoke } from '@tauri-apps/api/core'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Icon } from '../icons'
 import { useI18n } from '../locale'
 import { native } from '../native'
@@ -11,25 +12,35 @@ export function useAgentsUsage(active: boolean) {
   const [data, setData] = useState<AgentsUsageSnapshot | null>(null)
   const [loading, setLoading] = useState(false)
 
+  const revision = useRef(0)
+  useEffect(() => {
+    const expiry = Math.min(...(data?.agents.flatMap(a => [a.primaryQuota, a.secondaryQuota]
+      .flatMap(q => q ? [q.expiresAtMs] : [])) ?? []))
+    if (!Number.isFinite(expiry)) return
+    const timer = window.setTimeout(() => setData(current => current && ({
+      ...current, agents: current.agents.map(a => freshAgent(a, Date.now())),
+    })), Math.max(0, expiry - Date.now()))
+    return () => window.clearTimeout(timer)
+  }, [data])
+
   const refresh = useCallback(async () => {
     if (!native) return
+    const request = ++revision.current
     setLoading(true)
     try {
       const res = await invoke<AgentsUsageSnapshot>('agents_usage_snapshot')
-      setData(res)
+      if (request === revision.current) setData({ ...res, agents: res.agents.map(a => freshAgent(a, Date.now())) })
     } catch {
-      // keep previous snapshot
+      if (request === revision.current) setData(old => old && ({
+        ...old, agents: old.agents.map(a => ({ ...a, primaryQuota: null, secondaryQuota: null })),
+      }))
     } finally {
-      setLoading(false)
+      if (request === revision.current) setLoading(false)
     }
   }, [])
 
   useEffect(() => {
     void refresh()
-  }, [refresh])
-
-  useEffect(() => {
-    if (active) void refresh()
     const timer = window.setInterval(() => void refresh(), active ? 30_000 : 120_000)
     return () => window.clearInterval(timer)
   }, [active, refresh])
@@ -109,21 +120,20 @@ export function AgentsCard({ usage, id, onOpen }: { usage: ReturnType<typeof use
     <div className="reading-line"><span>{t('desk.sessions')}</span><b>{detail.todaySessions?.toLocaleString(locale) ?? '—'}</b></div>
     <div className="reading-line"><span>{t(detail.id === 'codex' ? 'desk.dayTokens' : 'desk.tokens')}</span>
       <b>{detail.totalTokens?.toLocaleString(locale) ?? '—'}</b></div>
-    <small>{t('desk.source')} · {detail.sourceKind === 'desktop' ? t('agents.source.desktopPriority') : detail.sourceKind === 'cli' ? 'CLI' : t('desk.detect')}</small>
+    <small>{t('desk.source')} · {detail.id === 'codex' ? t('agents.source.local') : detail.sourceKind === 'desktop' ? t('agents.source.desktopPriority') : detail.sourceKind === 'cli' ? 'CLI' : t('desk.detect')}</small>
   </div>
 
   return <div className="agents-pane">
     <div className="agents-toolbar">
-      <span>{t('agents.toolbar')}</span>
+      <span>{t('agents.toolbar')} · {t('agents.source.local')}</span>
       {pages > 1 && <button className="agent-page" onClick={() => setPage((page + 1) % pages)}
         aria-label={t('agents.nextPage')}>{page + 1} / {pages} ›</button>}
       <button className="icon-btn" title={t('agents.refresh')} aria-label={t('agents.refresh')} onClick={() => void refresh()}>
         <Icon name="refresh" size={14} />
       </button>
     </div>
-    {!data ? <p className="empty-note">{loading ? t('agents.empty.scanning') : t('agents.empty.none')}</p> :
-      <div className="agents-brim-columns"
-        style={{ gridTemplateColumns: `repeat(${Math.min(4, Math.max(1, visibleAgents.length))}, minmax(0, 1fr))` }}>
+    {!data ? <p className="empty-note">{loading ? t('agents.empty.scanning') : t('agents.quota.unknown')}</p> :
+      <div className="agents-brim-columns">
         {visibleAgents.map(agent => {
           const quotas = [agent.primaryQuota, agent.secondaryQuota].filter((q): q is NonNullable<typeof q> => Boolean(q))
           return <button data-agent={agent.id} onClick={() => onOpen(agent.id)} className="agent-col" key={agent.id}>

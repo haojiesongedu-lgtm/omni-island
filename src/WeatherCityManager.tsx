@@ -58,7 +58,8 @@ export function WeatherCityManager({ prefs, onChange, onClose }: {
   }
 
   return <div className="weather-city-mgr" onKeyDown={event => {
-    if (event.key === 'Escape' && !event.nativeEvent.isComposing && onClose) {
+    if (event.key === 'Escape' && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229 && onClose) {
+      event.preventDefault()
       event.stopPropagation()
       onClose()
     }
