@@ -160,8 +160,3 @@
 }
 .agent-col .agent-origin-pill { max-width: 52%; }
 .agents-toolbar button { flex-shrink: 0; }
-.anchor .expanded-view:has(#panel-agents:not([hidden])) {
-  gap: 6px;
-  padding-bottom: 10px;
-}
-.anchor .agents-pane { gap: 4px; }

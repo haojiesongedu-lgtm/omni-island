@@ -84,8 +84,9 @@ export function useMedia() {
       context.drawImage(image, 0, 0, 24, 24)
       setAccent(artworkAccent(context.getImageData(0, 0, 24, 24).data))
     }
+    image.onerror = () => setCover(current => current?.art === artwork ? null : current)
     image.src = artwork
-    return () => { image.onload = null }
+    return () => { image.onload = null; image.onerror = null }
   }, [artwork])
 
   function connect() {
@@ -370,4 +371,48 @@ export function MediaCard({ media, companion }: { media: ReturnType<typeof useMe
       </div> : companion}
     </div>
   </div>
+}
+
+// The side player shares transport and artwork with the full media page.
+export function SidePlayer({ media, open }: { media: ReturnType<typeof useMedia>; open: () => void }) {
+  const { t } = useI18n()
+  const { session, artwork, connected, loading, error, controlling, control } = media
+  const [lyrics, setLyrics] = useState<LyricsSnapshot | null>(null)
+  const title = session?.title
+  const artist = session?.artist
+  const source = session?.source
+  useEffect(() => {
+    setLyrics(null)
+    if (!native || !title) return
+    let stale = false
+    void invoke<LyricsSnapshot>('media_lyrics', { title, artist, source })
+      .then(result => { if (!stale) setLyrics(result) }).catch(() => {})
+    return () => { stale = true }
+  }, [title, artist, source])
+  const line = lyrics?.synced ? lyrics.lines[findActiveLyricIndex(lyrics.lines, session?.seconds ?? null)] : null
+  return <section className="side-player" aria-label={t('app.card.media')}>
+    <div className="side-track">
+      {artwork ? <img className="artwork" src={artwork} alt={t('media.artwork.alt')} /> :
+        <div className="artwork cover-empty"><Icon name="music" size={32} /></div>}
+      <div>
+        <strong title={title}>{title || t(loading ? 'media.empty.searching' : 'media.empty.noSession')}</strong>
+        <span>{session ? artist || t('media.artist.unknown') : t(connected ? 'media.empty.hintConnected' : 'media.empty.hintDisconnected')}</span>
+        {session && <small title={line?.text || source}>{line?.text || source}</small>}
+      </div>
+    </div>
+    {error ? <span role="status" title={error}>{error}</span> : session &&
+      <div className="side-time">{time(session.seconds)}
+        <progress aria-label={t('media.scrubber')} max={session.duration || 1} value={session.duration ? session.seconds ?? 0 : 0} />
+        {time(session.duration)}</div>}
+    <div className="side-actions">
+      {session ? (['previous', 'toggle', 'next'] as const).map(action =>
+        <button key={action} disabled={controlling || !session[action]} onClick={() => void control(action)}
+          aria-label={t(action === 'toggle' ? session.playing ? 'media.control.pause' : 'media.control.play' :
+            action === 'next' ? 'media.control.next' : 'media.control.previous')}>
+          <Icon name={action === 'toggle' ? session.playing ? 'pause' : 'play' : action} size={15} />
+        </button>) : <button disabled={loading} onClick={connected ? media.disconnect : media.connect}>
+          {t(connected ? 'media.disconnect' : 'media.connect')}</button>}
+      <button onClick={open}>{t('desk.details')} ›</button>
+    </div>
+  </section>
 }

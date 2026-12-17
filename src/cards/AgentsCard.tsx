@@ -97,30 +97,35 @@ export function AgentsCard({ usage, id, onOpen }: { usage: ReturnType<typeof use
 
   const [page, setPage] = useState(0)
   const agents = data?.agents ?? []
-  const pages = Math.ceil(agents.length / 4)
-  const visibleAgents = agents.slice(page * 4, page * 4 + 4)
+  const pages = Math.ceil(agents.length / 3)
+  const visibleAgents = agents.slice(page * 3, page * 3 + 3)
   const detail = agents.find(a => a.id === id)
 
-  if (detail) return <div className="reading detail-content">
+  if (detail) return <div className="reading detail-content agent-detail">
     <strong className="agent-name">
       <i className={`agent-dot ${detail.status}`} />
       {detail.name}
       <span className="agent-origin-pill">{originLabel(detail, t)}</span>
     </strong>
-    {[detail.primaryQuota, detail.secondaryQuota].map(quota => quota && <div className="quota-row" key={quota.label}>
-      <div className="quota-meta">
-        <span>{formatQuotaLabel(quota.label, t)} · {formatRelativeReset(quota.resetAtMs, quota.resetLabel, t)}</span>
-        <b>{t('agents.quota.remaining', { percent: Math.round(quota.remainingPercent) })}</b>
-      </div>
-      <div className={`brim-bar ${detail.id}`}>
-        <span className={quota.remainingPercent <= 15 ? 'warn' : ''} style={{ width: `${Math.max(0, Math.min(100, quota.remainingPercent))}%` }} />
-      </div>
-    </div>)}
-    {!detail.primaryQuota && !detail.secondaryQuota && <span>{t('agents.quota.unknown')}</span>}
-    <div className="reading-line"><span>{t('desk.sessions')}</span><b>{detail.todaySessions?.toLocaleString(locale) ?? '—'}</b></div>
-    <div className="reading-line"><span>{t(detail.id === 'codex' ? 'desk.dayTokens' : 'desk.tokens')}</span>
-      <b>{detail.totalTokens?.toLocaleString(locale) ?? '—'}</b></div>
-    <small>{t('desk.source')} · {detail.id === 'codex' ? t('agents.source.local') : detail.sourceKind === 'desktop' ? t('agents.source.desktopPriority') : detail.sourceKind === 'cli' ? 'CLI' : t('desk.detect')}</small>
+    <div className="agent-facts">
+      {[detail.primaryQuota, detail.secondaryQuota].map(quota => quota && <div className="quota-row" key={quota.label}>
+        <div className="quota-meta">
+          <span>{formatQuotaLabel(quota.label, t)} · {formatRelativeReset(quota.resetAtMs, quota.resetLabel, t)}</span>
+          <b>{t('agents.quota.remaining', { percent: Math.round(quota.remainingPercent) })}</b>
+        </div>
+        <div className={`brim-bar ${detail.id}`}>
+          <span className={quota.remainingPercent <= 15 ? 'warn' : ''} style={{ width: `${Math.max(0, Math.min(100, quota.remainingPercent))}%` }} />
+        </div>
+      </div>)}
+      {!detail.primaryQuota && !detail.secondaryQuota && <span>{t('agents.quota.unknown')}</span>}
+      <div className="reading-line"><span>{t('desk.sessions')}</span><b>{detail.todaySessions?.toLocaleString(locale) ?? '—'}</b></div>
+      <div className="reading-line"><span>{t(detail.id === 'codex' ? 'desk.dayTokens' : 'desk.tokens')}</span>
+        <b>{detail.totalTokens?.toLocaleString(locale) ?? '—'}</b></div>
+    </div>
+    <div className="agent-facts">
+      <strong>{t('desk.source')}</strong>
+      <span>{t(detail.id === 'codex' ? 'desk.codexSource' : detail.id === 'claude' ? 'desk.claudeSource' : 'desk.otherSource')}</span>
+    </div>
   </div>
 
   return <div className="agents-pane">

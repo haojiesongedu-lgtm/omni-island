@@ -1,3 +1,4 @@
+import { useDnd } from './cards/NotificationsCard'
 import { invoke } from '@tauri-apps/api/core'
 import { emit, listen } from '@tauri-apps/api/event'
 import { relaunch } from '@tauri-apps/plugin-process'
@@ -70,7 +71,7 @@ export function SettingsWindow() {
   const [info, setInfo] = useState<PlatformInfo>({
     os: 'macos',
     arch: 'aarch64',
-    version: '0.4.1',
+    version: '—',
     autostartSupported: false,
     calendarSupported: true,
     calendarNativeSync: true,
@@ -240,6 +241,18 @@ export function SettingsWindow() {
     setUpdateMsg(t('update.dismissed'))
   }
 
+  const { dnd, setDnd } = useDnd()
+  useEffect(() => {
+    const close = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented || e.isComposing || e.keyCode === 229 ||
+          (e.target instanceof Element && e.target.closest('input,textarea,select,[contenteditable]'))) return
+      if (native) void invoke('close_settings')
+      else window.close()
+    }
+    window.addEventListener('keydown', close)
+    return () => window.removeEventListener('keydown', close)
+  }, [])
+
   const activePreview = visibleCardIds(prefs)
 
   return <I18nProvider mode={prefs.locale}><div className="settings-shell" data-theme={resolvedTheme}>
@@ -366,7 +379,7 @@ export function SettingsWindow() {
             { id: 'system', title: t('common.followSystem'), desc: t('settings.appearance.system.desc') },
           ] as Array<{ id: ThemeMode; title: string; desc: string }>).map(opt => (
             <button key={opt.id}
-              className={`theme-card ${prefs.theme === opt.id ? 'active' : ''}`}
+              aria-pressed={prefs.theme === opt.id} className={`theme-card ${prefs.theme === opt.id ? 'active' : ''}`}
               onClick={() => commitPrefs({ ...prefs, theme: opt.id })}>
               <span className={`theme-swatch ${opt.id}`} />
               <strong>{opt.title}</strong>
@@ -398,9 +411,19 @@ export function SettingsWindow() {
               <strong>{t('settings.compactClock.label')}</strong>
               <p>{t('settings.compactClock.desc')}</p>
             </div>
-            <input type="checkbox" checked={prefs.compactClock}
+            <input type="checkbox" aria-label={t('settings.compactClock.label')} checked={prefs.compactClock}
               onChange={e => commitPrefs({ ...prefs, compactClock: e.target.checked })} />
           </div>
+          <label className="field-row">
+            <div><strong>{t('desk.dual')}</strong><p>{t('desk.dualHint')}</p></div>
+            <input type="checkbox" checked={prefs.dualActivity}
+              onChange={e => commitPrefs({ ...prefs, dualActivity: e.target.checked })} />
+          </label>
+          <label className="field-row">
+            <div><strong>{t('notice.dnd')}</strong><p>{t('desk.dndHint')}</p></div>
+            <input type="checkbox" checked={dnd} onChange={e => setDnd(e.target.checked)} />
+          </label>
+          <div className="field-row"><p>{t('desk.shortcuts')}</p></div>
         </div>
       </section>}
 

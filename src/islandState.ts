@@ -1,7 +1,7 @@
 import type { AgentUsage, Mode } from './native'
 
 export type IslandState = 'silent' | 'activity' | 'hud' | 'expanded' | 'detail'
-export type Detail = { kind: 'agent' | 'notice' | 'monitor'; id: string }
+export type Detail = { kind: 'media' | 'agent' | 'notice' | 'monitor'; id: string }
 export type Screen = 'mac_notch' | 'mac_external' | 'float_pill'
 
 export function screenFor(mode: Mode, notch: number): Screen {
@@ -65,4 +65,30 @@ export function crossings(previous: Map<string, number>, agents: AgentUsage[]) {
     }
   }
   return events
+}
+
+export function compactActivities(input: {
+  dual: boolean; dnd: boolean; alert: boolean; low: boolean; playing: boolean
+  pin: 'agent' | 'weather' | null; agent: boolean; load: boolean
+}) {
+  const { dual, dnd, alert, low, playing, pin, agent, load } = input
+  const focus = pin ?? (playing ? 'media' : null)
+  const primary = dual && focus ? focus : activityFor(alert, playing, agent, load, pin, low, dnd)
+  return {
+    primary,
+    quotaBadge: dual && !dnd && low && primary !== 'quota' && primary !== 'agent',
+    noticeBadge: dual && !dnd && alert && primary !== 'alert',
+  }
+}
+
+export function islandShortcut(event: Pick<KeyboardEvent, 'key' | 'altKey' | 'ctrlKey' | 'metaKey' | 'isComposing' | 'keyCode'>, editing: boolean) {
+  if (editing || event.isComposing || event.keyCode === 229 || event.altKey || event.ctrlKey || event.metaKey) return null
+  switch (event.key.toLowerCase()) {
+    case 'd': return 'dnd'
+    case 's': return 'settings'
+    case ' ': return 'toggle'
+    case 'arrowleft': return 'previous'
+    case 'arrowright': return 'next'
+    default: return null
+  }
 }

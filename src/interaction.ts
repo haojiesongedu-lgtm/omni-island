@@ -42,6 +42,7 @@ export interface Preferences {
   enabledCards: Record<IslandCardId, boolean>
   homeCompanion: CompanionId
   compactDisplay: CompactDisplayId
+  dualActivity: boolean
   compactClock: boolean
   weatherCity: string
   weatherCities: string[]
@@ -71,6 +72,7 @@ export const initialPreferences: Preferences = {
   },
   homeCompanion: 'calendar',
   compactDisplay: 'media',
+  dualActivity: true,
   compactClock: true,
   weatherCity: '',
   weatherCities: [''],
@@ -138,6 +140,7 @@ export function parsePreferences(raw: string | null): Preferences {
       compactDisplay: compact === 'weather' || compact === 'agents' || compact === 'media'
         ? compact
         : initialPreferences.compactDisplay,
+      dualActivity: value.dualActivity !== false,
       compactClock: typeof value.compactClock === 'boolean' ? value.compactClock : initialPreferences.compactClock,
       ...normalizeWeatherCities(value),
       weatherUnit: value.weatherUnit === 'F' ? 'F' : 'C',

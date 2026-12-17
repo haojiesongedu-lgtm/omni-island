@@ -205,6 +205,13 @@ fn macos_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
 }
 
 #[tauri::command]
+fn close_settings(app: AppHandle) -> Result<(), String> {
+    let handle = app.clone();
+    app.run_on_main_thread(move || hide_settings(&handle))
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 fn open_settings(app: AppHandle, tab: Option<String>) -> Result<(), String> {
     let handle = app.clone();
     app.run_on_main_thread(move || {
@@ -407,6 +414,7 @@ fn main() {
             window_minimize,
             window_quit,
             open_settings,
+            close_settings,
             app_platform_info,
             autostart_get,
             autostart_set,

@@ -31,9 +31,21 @@ export function unreadCount(list: readonly Notice[], dnd: boolean) {
   return dnd ? 0 : list.filter(n => !n.read).length
 }
 
+export function useDnd() {
+  const [dnd, setDnd] = useState(readDnd)
+  useEffect(() => {
+    const sync = (event: StorageEvent) => {
+      if (event.key === DND_KEY) setDnd(readDnd())
+    }
+    window.addEventListener('storage', sync)
+    return () => window.removeEventListener('storage', sync)
+  }, [])
+  return { dnd, setDnd: (value: boolean) => { writeDnd(value); setDnd(value) } }
+}
+
 export function useNotices(version: string | null, agents: AgentUsage[]) {
   const [list, setList] = useState<Notice[]>([])
-  const [dnd, setDnd] = useState(readDnd)
+  const { dnd, setDnd } = useDnd()
   const previous = useRef(new Map<string, number>())
   const versions = useRef(new Set<string>())
   const serial = useRef(0)
@@ -48,7 +60,6 @@ export function useNotices(version: string | null, agents: AgentUsage[]) {
     }
     if (incoming.length) setList(old => [...incoming, ...old].slice(0, 30))
   }, [version, agents, dnd])
-  useEffect(() => { writeDnd(dnd) }, [dnd])
   const visible = list.filter(n => n.agent || n.value === version)
   const mark = useCallback((id?: string) =>
     setList(old => old.map(n => !id || n.id === id ? { ...n, read: true } : n)), [])

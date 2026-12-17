@@ -92,6 +92,8 @@ describe('hover, preferences, theme, and update badge policy', () => {
 
   it('defaults the collapsed clock to on and keeps an explicit off', () => {
     expect(initialPreferences.compactClock).toBe(true)
+    expect(parsePreferences('{}').dualActivity).toBe(true)
+    expect(parsePreferences(JSON.stringify({ dualActivity: false })).dualActivity).toBe(false)
     expect(parsePreferences(JSON.stringify({ ...initialPreferences, compactClock: false })).compactClock).toBe(false)
     expect(parsePreferences('{"theme":"light"}').compactClock).toBe(true)
     expect(parsePreferences('{"compactClock":"no"}').compactClock).toBe(true)
