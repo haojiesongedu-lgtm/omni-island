@@ -453,8 +453,10 @@ fn scan_codex_files(
             continue;
         };
         let (id, session) = read_codex_session(BufReader::new(file), now);
-        if session.damaged || session.ambiguous || session.last_activity.is_none() {
-            // A partial read may omit newer events. For identity conflicts we know the event time.
+        // Only session_meta sets started. A headless event can invalidate the latest
+        // account, but cannot establish a separate session or a token baseline.
+        if session.damaged || session.ambiguous || session.started.is_none() {
+            // A partial read may omit newer events. Otherwise use the recorded activity.
             uncertain = uncertain.max(session.last_activity);
             if session.damaged || session.last_activity.is_none() {
                 uncertain = uncertain.max(Some(modified.min(now)));
@@ -910,6 +912,47 @@ mod tests {
                 now,
             )
         };
+        let event = fixture.lines().nth(1).unwrap();
+        let old = write("old-headless", &event.replace("00:05", "00:03"));
+        let usage = scan(day + 180_000, old.clone());
+        assert_eq!(
+            (
+                usage.today_sessions,
+                usage.total_tokens,
+                usage.primary_quota.map(|q| q.remaining_percent)
+            ),
+            (Some(1), Some(42), Some(10.0))
+        );
+
+        let newest = write("new-headless", &event.replace("00:05", "00:08"));
+        let usage = scan(day + 480_000, newest.clone());
+        assert_eq!(usage.today_sessions, Some(1));
+        assert_eq!(usage.total_tokens, Some(42));
+        assert!(usage.quota_scope.is_none());
+        assert!(usage.primary_quota.is_none() && usage.secondary_quota.is_none());
+
+        let alone = scan_codex_files(vec![(now, newest.clone())], true, day, now);
+        assert_eq!(alone.today_sessions, None);
+        assert_eq!(alone.total_tokens, None);
+        assert_eq!(alone.status, "unknown");
+        assert!(alone.quota_scope.is_none());
+        assert!(alone.primary_quota.is_none() && alone.secondary_quota.is_none());
+
+        // Metadata is sufficient even with the session_id alias, no ID, or no account.
+        for meta in [
+            fixture.replace(r#""id":"same""#, r#""session_id":"same""#),
+            fixture.replace(r#""id":"same","#, ""),
+            fixture.replace(r#","creator_account_id":"first""#, ""),
+        ] {
+            let report = scan_codex_files(vec![(now, write("legacy", &meta))], true, day, now);
+            assert_eq!(report.today_sessions, Some(1));
+            assert_eq!(report.total_tokens, Some(42));
+            assert_eq!(
+                report.primary_quota.is_some(),
+                meta.contains("creator_account_id")
+            );
+        }
+
         let conflict = format!(
             "{}\n{}",
             fixture,
@@ -949,6 +992,28 @@ mod tests {
         assert_eq!(usage.today_sessions, Some(2));
         assert_eq!(usage.total_tokens, Some(84));
         assert!(usage.primary_quota.is_none() && usage.secondary_quota.is_some());
+        let second = write("second", &other.replace("00:05", "00:07"));
+        for (time, path, known) in [
+            (day + 180_000, old, true),
+            (
+                day + 420_000,
+                write("tie-headless", &event.replace("00:05", "00:07")),
+                false,
+            ),
+            (day + 480_000, newest, false),
+        ] {
+            let files = vec![
+                (time, path),
+                (day + 420_000, second.clone()),
+                (day + 300_000, good.clone()),
+            ];
+            let report = scan_codex_files(files, true, day, now);
+            assert_eq!(report.today_sessions, Some(2));
+            assert_eq!(report.total_tokens, Some(84));
+            assert!(report.primary_quota.is_none());
+            assert_eq!(report.secondary_quota.is_some(), known);
+            assert_eq!(report.quota_scope.is_some(), known);
+        }
         fs::remove_dir_all(root).unwrap();
     }
 
