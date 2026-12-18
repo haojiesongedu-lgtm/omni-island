@@ -249,6 +249,9 @@ fn dispatch(
 pub fn engage(window: &WebviewWindow) {
     let overlay = window.state::<Overlay>();
     let front = platform::active_window(window, overlay.mode);
+    if let Some(front) = front.as_ref().filter(|f| !f.own) {
+        crate::transfer::capture(front.id);
+    }
     {
         let mut state = overlay
             .interaction
@@ -287,6 +290,7 @@ pub fn release(window: &WebviewWindow) {
 }
 
 fn release_focus(window: &WebviewWindow, keep_expanded: bool) {
+    crate::transfer::paste_cancel();
     let settings_visible = window
         .app_handle()
         .get_webview_window("settings")
@@ -407,6 +411,7 @@ fn poll(window: &WebviewWindow) {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             if let Some(front) = front.filter(|front| !front.own) {
+                crate::transfer::observe(front.id);
                 state.last_target = (front.id != 0).then_some(front.id);
                 if state.presentation != front.presentation {
                     state.presentation = front.presentation;

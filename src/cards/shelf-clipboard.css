@@ -41,3 +41,14 @@
 [data-theme="light"] .clip-pin[aria-pressed="true"] { color: #166534; border-color: #86b89a; }
 #panel-shelf .file-copy svg { align-self: center; }
 #panel-clipboard .clip-list { align-content: start; }
+
+.clip-category { padding: 4px 8px; font-size: 11px; border: 1px solid var(--border); border-radius: 12px; color: var(--text); background: var(--surface); }
+.clip-tools { display: grid; gap: 2px; }
+.clip-tools .clip-pin { min-height: 21px; width: auto; padding-inline: 5px; border-radius: 6px; }
+#panel-clipboard .clip-list { grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); flex-basis: 78px; }
+#panel-clipboard .clip-item small { color: var(--secondary); font-size: 11px; }
+#panel-shelf .file-copy { touch-action: none; cursor: grab; }
+#panel-shelf .file-copy:active { cursor: grabbing; }
+#panel-shelf .file-chip { flex-basis: 148px; }
+#panel-shelf .shelf-wrap { overflow-y: auto; }
+#panel-shelf .shelf-grid { min-height: 120px; }

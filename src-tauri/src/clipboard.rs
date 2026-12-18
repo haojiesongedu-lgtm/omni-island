@@ -41,6 +41,7 @@ struct Entry {
     text: String,
     copied_at: u64,
     pinned: bool,
+    note: String,
     image: Option<Arc<StoredImage>>,
 }
 
@@ -59,6 +60,7 @@ struct EntryView {
     text: String,
     copied_at: u64,
     pinned: bool,
+    note: String,
     kind: &'static str,
     image: Option<ImageView>,
 }
@@ -70,6 +72,7 @@ impl Entry {
             text: self.text.clone(),
             copied_at: self.copied_at,
             pinned: self.pinned,
+            note: self.note.clone(),
             kind: if self.image.is_some() {
                 "image"
             } else {
@@ -172,7 +175,11 @@ impl History {
             if self.entries[index].pinned {
                 return;
             }
-            self.entries.remove(index);
+            if let Some(mut item) = self.entries.remove(index) {
+                item.copied_at = now_ms();
+                self.entries.push_front(item);
+                return;
+            }
         }
         if !self.reserve_slot() {
             return;
@@ -183,6 +190,7 @@ impl History {
             text,
             copied_at: now_ms(),
             pinned: false,
+            note: String::new(),
             image: None,
         });
     }
@@ -201,7 +209,11 @@ impl History {
             if self.entries[index].pinned {
                 return;
             }
-            self.entries.remove(index);
+            if let Some(mut item) = self.entries.remove(index) {
+                item.copied_at = now_ms();
+                self.entries.push_front(item);
+                return;
+            }
         }
         let thumbnail = match thumbnail_data_url(width, height, &bytes) {
             Some(thumbnail) => thumbnail,
@@ -234,6 +246,7 @@ impl History {
             text: String::new(),
             copied_at: now_ms(),
             pinned: false,
+            note: String::new(),
             image: Some(Arc::new(StoredImage {
                 width,
                 height,
@@ -278,6 +291,22 @@ impl History {
         }
     }
 
+    fn annotate(&mut self, id: u64, note: String) -> Result<(), String> {
+        if note.chars().count() > 120
+            || looks_sensitive(&note)
+            || note.chars().any(char::is_control)
+        {
+            return Err("invalid-note".into());
+        }
+        let entry = self
+            .entries
+            .iter_mut()
+            .find(|e| e.id == id)
+            .ok_or("missing")?;
+        entry.note = note.trim().to_owned();
+        Ok(())
+    }
+
     fn clear(&mut self) {
         self.entries.retain(|entry| entry.pinned);
     }
@@ -288,6 +317,9 @@ enum Request {
     Recording(bool),
     Clear,
     Restore(u64),
+    Prepare(u64, u32),
+    Note(u64, String),
+    Share(Vec<String>),
     Pin { id: u64, pinned: bool },
     CopyPath(String),
     CopyPaths(String),
@@ -478,6 +510,7 @@ fn run(receiver: Receiver<Job>) {
                 &mut skip_current,
                 &mut next_image,
             );
+            crate::transfer::retain_entry(|id| history.entries.iter().any(|e| e.id == id));
             next_capture = Instant::now() + POLL;
         }
         let received = if history.active {
@@ -522,16 +555,31 @@ fn run(receiver: Receiver<Job>) {
                 }
                 Ok(())
             }
-            Request::Restore(id) => match history.entries.iter().find(|entry| entry.id == id) {
-                None => Err("该条记录已不存在".to_string()),
-                Some(entry) => match &entry.image {
-                    None => write(&mut handle, entry.text.clone()),
-                    #[cfg(feature = "clipboard-images")]
-                    Some(image) => write_image(&mut handle, image),
-                    #[cfg(not(feature = "clipboard-images"))]
-                    Some(_) => Err("当前构建不支持图片".into()),
-                },
-            },
+            Request::Note(id, note) => history.annotate(id, note),
+            Request::Share(paths) => clipboard(&mut handle)
+                .and_then(|c| c.set().file_list(&paths))
+                .map_err(|_| "share".to_string()),
+            Request::Prepare(_, ticket) if !crate::transfer::pending(ticket) => {
+                Err("cancelled".into())
+            }
+            Request::Restore(id) | Request::Prepare(id, _) => {
+                match history.entries.iter().find(|entry| entry.id == id) {
+                    None => Err("该条记录已不存在".to_string()),
+                    Some(entry) => match &entry.image {
+                        None => write(&mut handle, entry.text.clone()).map(|_| {
+                            if let Request::Prepare(_, ticket) = request {
+                                if let Some(clip) = handle.as_mut() {
+                                    crate::transfer::prepare(ticket, id, &entry.text, clip);
+                                }
+                            }
+                        }),
+                        #[cfg(feature = "clipboard-images")]
+                        Some(image) => write_image(&mut handle, image),
+                        #[cfg(not(feature = "clipboard-images"))]
+                        Some(_) => Err("当前构建不支持图片".into()),
+                    },
+                }
+            }
             Request::Pin { id, pinned } => {
                 match history.entries.iter_mut().find(|entry| entry.id == id) {
                     Some(entry) => {
@@ -545,6 +593,7 @@ fn run(receiver: Receiver<Job>) {
             Request::CopyPaths(paths) => write(&mut handle, paths),
             Request::Status => Ok(()),
         };
+        crate::transfer::retain_entry(|id| history.entries.iter().any(|e| e.id == id));
         let _ = reply.send(result.map(|()| history.snapshot()));
     }
 }
@@ -611,6 +660,83 @@ pub async fn clipboard_pin(
     pinned: bool,
 ) -> Result<Snapshot, String> {
     request(&service, Request::Pin { id, pinned }).await
+}
+
+#[tauri::command]
+pub async fn clipboard_note(
+    service: tauri::State<'_, Service>,
+    id: u64,
+    note: String,
+) -> Result<Snapshot, String> {
+    request(&service, Request::Note(id, note)).await
+}
+
+#[tauri::command]
+pub async fn clipboard_prepare(
+    service: tauri::State<'_, Service>,
+    id: u64,
+    ticket: u32,
+) -> Result<bool, String> {
+    request(&service, Request::Prepare(id, ticket)).await?;
+    Ok(crate::transfer::ready(ticket, id))
+}
+
+pub(crate) fn valid_files(paths: &[String]) -> bool {
+    !paths.is_empty()
+        && paths.len() <= CAPACITY
+        && paths
+            .iter()
+            .all(|p| valid_path(p) && std::path::Path::new(p).exists())
+}
+
+#[tauri::command]
+pub async fn shelf_share(
+    service: tauri::State<'_, Service>,
+    paths: Vec<String>,
+) -> Result<(), String> {
+    if !valid_files(&paths) {
+        return Err("missing".into());
+    }
+    request(&service, Request::Share(paths)).await.map(|_| ())
+}
+
+#[tauri::command]
+pub fn shelf_reveal(path: String) -> Result<(), String> {
+    if !valid_files(std::slice::from_ref(&path)) {
+        return Err("missing".into());
+    }
+    #[cfg(target_os = "macos")]
+    if std::process::Command::new("/usr/bin/open")
+        .arg("-R")
+        .arg(&path)
+        .output()
+        .is_ok_and(|out| out.status.success())
+    {
+        return Ok(());
+    }
+    #[cfg(windows)]
+    unsafe {
+        use windows::{
+            core::HSTRING,
+            Win32::{
+                System::Com::CoTaskMemFree,
+                UI::Shell::{SHOpenFolderAndSelectItems, SHParseDisplayName},
+            },
+        };
+        let mut id = std::ptr::null_mut();
+        if SHParseDisplayName(&HSTRING::from(&path), None, &mut id, 0, None).is_ok() {
+            let ok = SHOpenFolderAndSelectItems(id, None, 0).is_ok();
+            CoTaskMemFree(Some(id.cast()));
+            if ok {
+                return Ok(());
+            }
+        }
+    }
+    let parent = std::path::Path::new(&path).parent().ok_or("missing")?;
+    if !parent.is_dir() {
+        return Err("missing".into());
+    }
+    launch(parent).map_err(|_| "reveal".into())
 }
 
 fn valid_path(path: &str) -> bool {
@@ -976,6 +1102,23 @@ fn has_card_number(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notes_follow_live_items_only() {
+        let mut h = History::default();
+        h.observe("example".into());
+        let id = h.entries[0].id;
+        h.annotate(id, "demo".into()).unwrap();
+        assert!(h.annotate(id, "password=very-secret-123".into()).is_err());
+        assert!(h.annotate(id, "a".repeat(121)).is_err());
+        h.observe("next".into());
+        h.observe("example".into());
+        assert_eq!(h.entries[0].note, "demo");
+        h.clear();
+        assert!(h.annotate(id, "expired".into()).is_err());
+        assert!(!valid_files(&[]));
+        assert!(!valid_files(&["relative".into()]));
+    }
 
     #[test]
     fn default_recording_respects_capacity_pause_and_clear() {

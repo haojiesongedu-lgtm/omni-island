@@ -6,6 +6,7 @@ scope.window ??= {}
 scope.navigator ??= { language: 'zh-CN' }
 
 const {
+  dragPaths,
   OPEN_LIMIT,
   openTargets,
   orderPinned: orderShelfPaths,
@@ -14,6 +15,8 @@ const {
   toggleSelection,
 } = await import('./ShelfCard')
 const {
+  pasteOnce,
+  categoryOf,
   clipboardNotices,
   filterEntries,
   imageLabel,
@@ -111,4 +114,49 @@ describe('clipboard pinning, search, and image degradation', () => {
       '已拦截 1 条敏感内容，未保存',
     ])
   })
+})
+
+describe('explicit transfers', () => {
+  it('drags exactly the selected group or just the unselected file', () => {
+    const group = ['/a b', '/c']
+    expect(dragPaths('/a b', group)).toEqual(group)
+    expect(dragPaths('/other', group)).toEqual(['/other'])
+  })
+
+  it('classifies paths and URLs without launching handlers or examining files', () => {
+    for (const text of ['/demo/1', 'C:/test', 'file:///demo']) expect(categoryOf(clipEntry({ text }))).toBe('path')
+    expect(categoryOf(clipEntry({ text: 'https://example.invalid/' }))).toBe('link')
+    expect(categoryOf(clipEntry({ text: 'https://example.invalid/ extra' }))).toBe('text')
+    expect(categoryOf(clipEntry({ kind: 'image', image: { width: 1, height: 1, thumbnail: '' } }))).toBe('image')
+  })
+
+  it('searches notes without changing clipboard contents', () => {
+    const item = clipEntry({ text: 'original', note: 'Demo' })
+    expect(filterEntries([item], 'demo')).toEqual([item])
+    expect(item.text).toBe('original')
+  })
+})
+
+it('never commits a cancelled, composing, unsupported or stale paste', async () => {
+  for (const scenario of ['cancelled', 'composing', 'unsupported', 'stale', 'changed', 'ok']) {
+    const calls: string[] = []
+    let current = scenario !== 'composing'
+    const invoke = async <T,>(command: string, args?: unknown): Promise<T> => {
+      calls.push(command)
+      if (command === 'paste_begin') return 12 as T
+      if (command === 'clipboard_prepare') {
+        expect(args).toEqual({ ticket: 12, id: 42 })
+        if (scenario === 'cancelled') current = false
+        if (scenario === 'stale') throw new Error('stale')
+        return (scenario !== 'unsupported') as T
+      }
+      return (scenario === 'ok') as T
+    }
+    const result = pasteOnce(42, () => current, invoke)
+    if (scenario === 'stale') await expect(result).rejects.toThrow('stale')
+    else expect(await result).toBe(scenario === 'ok' ? 'transfer.sent' : scenario === 'unsupported'
+      ? 'transfer.fallback' : scenario === 'changed' ? 'transfer.changed' : undefined)
+    expect(calls.filter(c => c === 'paste_finish')).toHaveLength(['ok', 'changed'].includes(scenario) ? 1 : 0)
+    expect(calls.at(-1)).toBe('paste_cancel')
+  }
 })

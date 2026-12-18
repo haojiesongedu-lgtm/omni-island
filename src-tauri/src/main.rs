@@ -3,6 +3,7 @@
 mod agents;
 mod calendar;
 mod clipboard;
+mod transfer;
 mod interaction;
 mod media;
 mod monitor;
@@ -435,6 +436,14 @@ fn main() {
             clipboard::clipboard_clear,
             clipboard::clipboard_restore,
             clipboard::clipboard_pin,
+            clipboard::clipboard_note,
+            clipboard::clipboard_prepare,
+            clipboard::shelf_share,
+            clipboard::shelf_reveal,
+            transfer::paste_begin,
+            transfer::paste_finish,
+            transfer::paste_cancel,
+            transfer::shelf_drag,
             clipboard::shelf_copy_paths,
             clipboard::shelf_open_paths,
             clipboard::shelf_copy_path,

@@ -21,6 +21,7 @@ export interface MediaSession {
 
 export interface ClipImage { width: number; height: number; thumbnail: string }
 export interface ClipEntry {
+  note?: string
   pinned: boolean
   kind: 'text' | 'image'
   image: ClipImage | null

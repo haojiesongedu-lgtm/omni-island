@@ -43,11 +43,22 @@ export function orderPinned(entries: readonly ClipEntryView[]) {
   return [...entries.filter(entry => entry.pinned), ...entries.filter(entry => !entry.pinned)]
 }
 
+const categories = ['all', 'text', 'link', 'path', 'image'] as const
+type Category = typeof categories[number]
+
+export function categoryOf(entry: ClipEntryView): Category {
+  if (entry.image) return 'image'
+  const text = entry.text.trim()
+  if (/^https?:\/\/[^\s]+$/i.test(text)) return 'link'
+  if (/^(?:\/|~\/|[a-z]:[\\/]|\\\\|file:\/\/)[^\r\n]+$/i.test(text)) return 'path'
+  return 'text'
+}
+
 export function filterEntries(entries: readonly ClipEntryView[], query: string, t = createTranslator('zh-CN')) {
   const needle = query.trim().toLowerCase()
   if (!needle) return [...entries]
   return entries.filter(entry =>
-    entry.text.toLowerCase().includes(needle) || imageLabel(entry, t).toLowerCase().includes(needle))
+    entry.note?.toLowerCase().includes(needle) || entry.text.toLowerCase().includes(needle) || imageLabel(entry, t).toLowerCase().includes(needle))
 }
 
 export function clipboardNotices(view: ClipboardView, t = createTranslator('zh-CN')) {
@@ -60,6 +71,19 @@ export function clipboardNotices(view: ClipboardView, t = createTranslator('zh-C
   return notes
 }
 
+export async function pasteOnce(id: number, current: () => boolean, call: typeof invoke = invoke) {
+  const ticket = await call<number>('paste_begin')
+  try {
+    if (!current()) return
+    const ready = await call<boolean>('clipboard_prepare', { ticket, id })
+    if (!current()) return
+    if (!ready) return 'transfer.fallback'
+    return await call<boolean>('paste_finish', { ticket }) ? 'transfer.sent' : 'transfer.changed'
+  } finally {
+    await call('paste_cancel').catch(() => {})
+  }
+}
+
 export function ClipboardCard({ active, notify, onSearch }: { onSearch: (active: boolean) => void; active: boolean; notify: (text: string) => void }) {
   const { t } = useI18n()
   const TEXT = labels(t)
@@ -67,12 +91,69 @@ export function ClipboardCard({ active, notify, onSearch }: { onSearch: (active:
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [query, setQuery] = useState('')
+  const [category, setCategory] = useState<Category>('all')
+  const [draft, setDraft] = useState<{ id: number; note: string }>()
+  const composing = useRef(false)
+  const compositionEnded = useRef(-Infinity)
+  const pending = useRef(0)
+  const serial = useRef(0)
+  const lastPaste = useRef(-Infinity)
   const input = useRef<HTMLInputElement>(null)
   const revision = useRef(0)
   const searchLock = useRef(onSearch)
   searchLock.current = onSearch
 
-  useEffect(() => () => searchLock.current(false), [active])
+  useEffect(() => {
+    if (!active || (draft && !snapshot.entries.some(e => e.id === draft.id))) {
+      if (draft) searchLock.current(false)
+      setDraft(undefined)
+    }
+  }, [active, snapshot.entries, draft])
+
+  useEffect(() => {
+    if (!active) return
+    const cancel = () => {
+      pending.current = 0
+      if (native) void invoke('paste_cancel').catch(() => {})
+    }
+    const key = (e: KeyboardEvent) => { if (e.key === 'Escape' || e.isComposing || e.keyCode === 229) cancel() }
+    const start = () => { composing.current = true; cancel() }
+    const end = () => { composing.current = false; compositionEnded.current = performance.now() }
+    window.addEventListener('keydown', key, true)
+    window.addEventListener('compositionstart', start)
+    window.addEventListener('compositionend', end)
+    window.addEventListener('blur', cancel)
+    return () => {
+      cancel()
+      composing.current = false
+      searchLock.current(false)
+      setSnapshot(empty)
+      window.removeEventListener('keydown', key, true)
+      window.removeEventListener('compositionstart', start)
+      window.removeEventListener('compositionend', end)
+      window.removeEventListener('blur', cancel)
+    }
+  }, [active])
+
+  async function paste(id: number) {
+    if (!native || !active || busy || composing.current || pending.current ||
+      performance.now() - compositionEnded.current < 300 || performance.now() - lastPaste.current < 800 || !snapshot.entries.some(e => e.id === id)) return
+    lastPaste.current = performance.now()
+    const operation = ++serial.current
+    pending.current = operation
+    setBusy(true)
+    ++revision.current
+    try {
+      const feedback = await pasteOnce(id, () => pending.current === operation && !composing.current)
+      if (feedback) setError(t(feedback))
+    } catch {
+      setError(t('transfer.failed'))
+    } finally {
+      pending.current = 0
+      ++revision.current
+      setBusy(false)
+    }
+  }
 
   useEffect(() => {
     if (!active || !native) return
@@ -106,7 +187,7 @@ export function ClipboardCard({ active, notify, onSearch }: { onSearch: (active:
       if (feedback) notify(feedback)
       return true
     } catch (error) {
-      setError(message(error))
+      setError(t(error === 'invalid-note' ? 'transfer.bad' : 'transfer.failed'))
       return false
     } finally {
       ++revision.current
@@ -122,6 +203,7 @@ export function ClipboardCard({ active, notify, onSearch }: { onSearch: (active:
   }
 
   const entries = filterEntries(orderPinned(snapshot.entries), query, t)
+    .filter(entry => category === 'all' || categoryOf(entry) === category)
 
   return <>
     <div className="clip-toolbar">
@@ -138,6 +220,10 @@ export function ClipboardCard({ active, notify, onSearch }: { onSearch: (active:
       </div>
     </div>
     <div className="clip-search">
+      <select className="clip-category" aria-label={t('transfer.category')} value={category}
+        onChange={event => setCategory(event.target.value as Category)}>
+        {categories.map(key => <option key={key} value={key}>{t(`transfer.${key}`)}</option>)}
+      </select>
       <input ref={input} className="clip-search-input" type="search" onFocus={() => onSearch(true)} onBlur={() => onSearch(false)}
         value={query} placeholder={TEXT.searchPlaceholder}
         aria-label={TEXT.searchPlaceholder} onChange={event => setQuery(event.target.value)}
@@ -155,6 +241,23 @@ export function ClipboardCard({ active, notify, onSearch }: { onSearch: (active:
         onClick={() => { setQuery(''); input.current?.focus() }}>{TEXT.searchClear}</button> : null}
     </div>
     <p className="clip-privacy" role="status">{error || snapshot.error || t('clipboard.privacy')}</p>
+    <p className="clip-notice">{t('transfer.policy')}</p>
+    {draft && <div className="clip-search">
+      <input autoFocus className="clip-search-input" maxLength={120} aria-label={t('transfer.note')} value={draft.note}
+        onFocus={() => onSearch(true)} onBlur={() => onSearch(false)}
+        onChange={e => setDraft({ ...draft, note: e.target.value })}
+        onKeyDown={e => {
+          if (e.key === 'Escape' && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229) {
+            e.stopPropagation()
+            e.currentTarget.blur()
+            setDraft(undefined)
+          }
+        }} />
+      <button className="pill-btn small" disabled={busy} onClick={async () => {
+        if (await action('clipboard_note', draft)) setDraft(undefined)
+      }}>{t('transfer.save')}</button>
+      <button className="pill-btn small" onClick={() => setDraft(undefined)}>{t('transfer.cancel')}</button>
+    </div>}
     {clipboardNotices(snapshot, t).map(note => <p className="clip-notice" role="status" key={note}>{note}</p>)}
     {entries.length ? <ul className="clip-list" aria-label={t('clipboard.list.aria')}>
       {entries.map(entry => <li className={entry.pinned ? 'clip-row pinned' : 'clip-row'} key={entry.id}>
@@ -166,15 +269,21 @@ export function ClipboardCard({ active, notify, onSearch }: { onSearch: (active:
               <span className="clip-text">{imageLabel(entry, t)}</span>
             </span>
             : <span className="clip-text">{entry.text}</span>}
+          {entry.note && <small className="clip-text">{entry.note}</small>}
           <time className="clip-time" dateTime={new Date(entry.copiedAt).toISOString()}>
             {new Date(entry.copiedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
           </time>
         </button>
+        <div className="clip-tools">
+        <button className="clip-pin" disabled={busy} onClick={() => setDraft({ id: entry.id, note: entry.note ?? '' })}>{t('transfer.note')}</button>
+        <button className="clip-pin" title={t('transfer.policy')} disabled={busy || !!draft}
+          onClick={event => { if (event.isTrusted && event.detail <= 1) void paste(entry.id) }}>{t('transfer.paste')}</button>
         <button className="clip-pin" aria-pressed={entry.pinned} disabled={busy}
           aria-label={entry.pinned ? TEXT.unpinAria : TEXT.pinAria}
           onClick={() => void action('clipboard_pin', { id: entry.id, pinned: !entry.pinned })}>
           {entry.pinned ? TEXT.unpin : TEXT.pin}
         </button>
+        </div>
       </li>)}
     </ul> : <p className="empty-note">{snapshot.entries.length ? TEXT.searchEmpty : t('clipboard.empty')}</p>}
   </>

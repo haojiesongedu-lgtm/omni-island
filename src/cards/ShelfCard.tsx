@@ -1,5 +1,5 @@
 import type { createTranslator } from '../i18n'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { open } from '@tauri-apps/plugin-dialog'
 import { Icon } from '../icons'
@@ -74,12 +74,18 @@ export function openTargets(paths: readonly string[]) {
   return { opened: paths.slice(0, OPEN_LIMIT), skipped: Math.max(0, paths.length - OPEN_LIMIT) }
 }
 
+export function dragPaths(path: string, selected: string[]) {
+  return selected.includes(path) ? selected : [path]
+}
+
 export function ShelfCard({ pinned, setPinned, paths, dragging, add, remove, notify, onPicking }: Props) {
   const { t, locale } = useI18n()
   const TEXT = labels(t)
   const [selecting, setSelecting] = useState(false)
   const [selected, setSelected] = useState<string[]>([])
 
+  const origin = useRef<{ id: number; x: number; y: number; path: string } | null>(null)
+  const suppressClick = useRef(false)
   const [anchor, setAnchor] = useState<string | null>(null)
   useEffect(() => {
     setSelected(current => pruneSelection(current, paths))
@@ -90,6 +96,24 @@ export function ShelfCard({ pinned, setPinned, paths, dragging, add, remove, not
   const displayed = orderPinned(paths, pinnedSet)
   const selectedPaths = pruneSelection(selected, displayed)
   const allSelected = displayed.length > 0 && selectedPaths.length === displayed.length
+
+  const pinnedSelection = selectedPaths.every(p => pinnedSet.has(p))
+
+  async function transfer(command: 'shelf_drag' | 'shelf_share' | 'shelf_reveal', files: string[]) {
+    if (!native || selecting || !files.length) return
+    setSelecting(true)
+    onPicking(true)
+    try {
+      const result = await invoke(command, command === 'shelf_reveal' ? { path: files[0] } : { paths: files })
+      if (command === 'shelf_drag' && !result) notify(t('transfer.unavailable'))
+      if (command === 'shelf_share') notify(t('transfer.shared'))
+    } catch {
+      notify(t('transfer.unavailable'))
+    } finally {
+      setSelecting(false)
+      onPicking(false)
+    }
+  }
 
   async function choose() {
     if (!native) {
@@ -178,6 +202,16 @@ export function ShelfCard({ pinned, setPinned, paths, dragging, add, remove, not
           onClick={() => void copySelected()}>{TEXT.copySelected}</button>
         <button className="pill-btn small" disabled={!selectedPaths.length}
           onClick={() => void openPaths(selectedPaths)}>{TEXT.openSelected}</button>
+        {selectedPaths.length > 0 && <>
+          <button className="pill-btn small" disabled={selecting}
+            onClick={() => setPinned(pinnedSelection ? livePinned.filter(p => !selectedPaths.includes(p))
+              : [...new Set([...livePinned, ...selectedPaths])])}>
+            {t(pinnedSelection ? 'transfer.unpin' : 'transfer.pin')}
+          </button>
+          <button className="pill-btn small" disabled={selecting} onClick={() => void transfer('shelf_share', selectedPaths)}>
+            {t('transfer.share')}
+          </button>
+        </>}
         <button className="pill-btn small danger" disabled={!selectedPaths.length}
           onClick={removeSelected}>{TEXT.removeSelected}</button>
       </div>
@@ -200,7 +234,24 @@ export function ShelfCard({ pinned, setPinned, paths, dragging, add, remove, not
               onClick={event => select(path, event.shiftKey)}>
               {isSelected ? <Icon name="check" size={12} /> : null}
             </button>
-            <button className="file-copy" title={path} aria-label={t('shelf.copy.aria', { name })} onClick={() => void copy(path)}>
+            <button className="file-copy" title={path + ' · ' + t('transfer.drag')} aria-label={t('shelf.copy.aria', { name })}
+              onPointerDown={event => {
+                if (event.button !== 0 || !event.isPrimary || !event.isTrusted) return
+                suppressClick.current = false
+                event.currentTarget.setPointerCapture(event.pointerId)
+                origin.current = { id: event.pointerId, x: event.clientX, y: event.clientY, path }
+              }}
+              onPointerMove={event => {
+                const from = origin.current
+                if (!event.isTrusted || event.buttons !== 1 || !from || from.id !== event.pointerId ||
+                    from.path !== path || Math.hypot(event.clientX - from.x, event.clientY - from.y) < 7) return
+                origin.current = null
+                suppressClick.current = true
+                event.currentTarget.releasePointerCapture(event.pointerId)
+                void transfer('shelf_drag', dragPaths(path, selectedPaths))
+              }}
+              onLostPointerCapture={() => { origin.current = null }}
+              onClick={e => { if (!suppressClick.current || !e.detail) void copy(path) }}>
               <Icon name="file" size={21} /><strong>{name}</strong><span>{t('shelf.copy')}</span>
             </button>
             <button className="icon-btn remove" aria-label={t('shelf.remove.aria', { name })} onClick={() => remove([path])}><Icon name="close" size={13} /></button>
@@ -208,6 +259,7 @@ export function ShelfCard({ pinned, setPinned, paths, dragging, add, remove, not
               <button className="shelf-mini" aria-pressed={isPinned}
                 aria-label={isPinned ? TEXT.unpinAria(name) : TEXT.pinAria(name)}
                 onClick={() => togglePin(path)}>{isPinned ? TEXT.pinned : TEXT.pin}</button>
+              <button className="shelf-mini" onClick={() => void transfer('shelf_reveal', [path])}>{t('transfer.reveal')}</button>
               <button className="shelf-mini" aria-label={TEXT.openAria(name)}
                 onClick={() => void openPaths([path])}>{TEXT.open}</button>
             </div>
