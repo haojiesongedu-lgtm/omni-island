@@ -1,7 +1,7 @@
 import { crossings, freshAgent } from '../islandState'
 import type { AgentUsage } from '../native'
 import { afterEach, describe, expect, it } from 'vitest'
-import { DND_KEY, readDnd, relativeTime, unreadCount, writeDnd } from './NotificationsCard'
+import { matchesFilter, reconcile, DND_KEY, readDnd, relativeTime, unreadCount, writeDnd } from './NotificationsCard'
 
 const scope = globalThis as unknown as { localStorage?: unknown }
 const originalStorage = scope.localStorage
@@ -99,4 +99,19 @@ describe('local quota snapshots', () => {
     expect(freshAgent(sample(100, 'a', 110), 110).primaryQuota).toBeNull()
     expect(freshAgent(sample(23, ''), 10).primaryQuota).toBeNull()
   })
+})
+
+it('keeps unrelated sources while dropping cancelled, rescheduled or revoked reminders', () => {
+  const base = { id: 'event', value: 'A', at: 10, read: false }
+  const target = { id: base.id, source: 'event' as const, key: 'a', time: 20, at: 10, title: 'A' }
+  const update = { ...base, id: 'update' }
+  const notice = { ...base, target }
+  expect(matchesFilter(notice, 4)).toBe(true)
+  expect(matchesFilter(notice, 3)).toBe(false)
+  expect(matchesFilter(update, 3)).toBe(true)
+  expect(matchesFilter({ ...notice, target: { ...target, source: 'todo' } }, 5)).toBe(true)
+  expect(matchesFilter({ ...notice, target: { ...target, source: 'focus' } }, 6)).toBe(true)
+  expect(reconcile([notice, update], [])).toEqual([update])
+  expect(reconcile([notice, update], [{ ...target, id: 'changed' }])).toEqual([update])
+  expect(reconcile([notice], [{ ...target, title: 'B' }])[0]?.value).toBe('B')
 })

@@ -250,3 +250,11 @@
   font-size: 10.5px;
   color: var(--muted);
 }
+
+.agenda-panel { min-height: 0; overflow-y: auto; }
+.agenda-panel .agenda-list { min-height: 64px; }
+.agenda-head, .cal-toolbar-actions { flex-wrap: wrap; }
+.agenda-row input[type=checkbox] { accent-color: var(--blue); }
+.agenda-row button.agenda-info { text-align: start; color: inherit; }
+.agenda-row:focus { outline: 2px solid var(--blue); outline-offset: -2px; }
+.notice-layout .notice-options { overflow-y: auto; min-height: 0; }

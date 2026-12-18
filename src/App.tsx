@@ -37,7 +37,9 @@ import type { Mode } from './native'
 import { compactActivities, islandShortcut, hudDuration, islandState, lowQuota, screenFor, tabTarget } from './islandState'
 import type { Detail } from './islandState'
 import { LoadIcon, MonitorCard, useMonitor } from './cards/MonitorCard'
-import { NoticesCard, useNotices } from './cards/NotificationsCard'
+import { usePlanner } from './planner'
+import type { Planner, Target } from './planner'
+import { alarmText, NoticesCard, useNotices } from './cards/NotificationsCard'
 import { PIN_KEY, readPins, stagePaths } from './shelf'
 import { changeWeatherCity } from './weatherCities'
 import type { CityAction } from './weatherCities'
@@ -47,7 +49,8 @@ interface CardsContext {
   openDetail: (detail: Detail) => void
   monitor: ReturnType<typeof useMonitor>
   notices: ReturnType<typeof useNotices>
-  go: (agent: boolean) => void
+  planner: Planner
+  go: (agent: boolean, target?: Target) => void
 
   media: ReturnType<typeof useMedia>
   weather: ReturnType<typeof useWeather>
@@ -108,7 +111,7 @@ const allCards = defineCards<CardsContext, IslandCardId>(
     id: 'calendar',
     title: '日历日程',
     icon: 'calendar',
-    render: (context, active) => <CalendarCard active={active}
+    render: (context, active) => <CalendarCard planner={context.planner} active={active}
       notify={context.notify} onEditingChange={context.onModalBusy} />,
   },
   {
@@ -218,7 +221,11 @@ export function App() {
   const media = useMedia()
   const weather = useWeather(prefs.weatherCity, prefs.weatherLocations[prefs.weatherCity],
     prefs.compactDisplay === 'weather' || prefs.homeCompanion === 'weather' || (expanded && selected === 'weather'))
-  const calendar = useCalendar(localDayRange(new Date()), prefs.homeCompanion === 'calendar')
+  const range = localDayRange(new Date(now))
+  const calendar = useCalendar({ startMs: range.startMs, endMs: localDayRange(new Date(range.endMs)).endMs },
+    prefs.enabledCards.calendar || prefs.homeCompanion === 'calendar')
+  const planner = usePlanner(calendar.status?.events.length ? calendar.status.events : undefined, prefs.enabledCards.calendar &&
+    calendar.status?.permission === 'authorized' && !calendar.requesting, now)
   const agents = useAgentsUsage(expanded && selected === 'agents')
 
   const updatePrefs = useCallback((next: Preferences) => {
@@ -255,12 +262,12 @@ export function App() {
 
   const pendingUpdate = hasPendingUpdateBadge(prefs.autoCheckUpdate, availableUpdateVersion, dismissedUpdateVersion)
 
-  const enabledAgents = prefs.enabledCards.agents ? agents.data?.agents ?? [] : []
+  const enabledAgents = useMemo(() => prefs.enabledCards.agents ? agents.data?.agents ?? [] : [], [prefs.enabledCards.agents, agents.data])
   const activeAgent = enabledAgents.find(a => a.status === 'active')
   const pinnedAgent = prefs.compactDisplay === 'agents' ? enabledAgents.find(a => a.primaryQuota || a.secondaryQuota) : undefined
   const low = lowQuota(enabledAgents, prefs.dualActivity ? pinnedAgent : undefined)
   const pinnedWeather = prefs.compactDisplay === 'weather' && prefs.enabledCards.weather ? weather.data : null
-  const notices = useNotices(pendingUpdate ? availableUpdateVersion : null, enabledAgents)
+  const notices = useNotices(pendingUpdate ? availableUpdateVersion : null, enabledAgents, planner.alarms, now, prefs.enabledCards.notifications, calendar.lastSyncedAt ?? 0)
   const hasUpdateBadge = pendingUpdate && !notices.dnd
   const monitor = useMonitor(visible && pageVisible && prefs.enabledCards.monitor,
     expanded && selected === 'monitor', detail?.kind === 'monitor')
@@ -275,19 +282,19 @@ export function App() {
   const screen = screenFor(mode, notchWidth)
 
   useEffect(() => {
-    if (!(layout === 'compact' && state === 'silent' && prefs.compactClock)) return
-    setNow(Date.now())
-    const current = new Date()
-    let interval: number | undefined
+    const tick = () => setNow(Date.now())
+    const nextAt = planner.alarms.find(a => a.at > now)?.at ?? Infinity
+    const deadline = Math.min(nextAt, now + 60000 - now % 60000)
     const timeout = window.setTimeout(() => {
-      setNow(Date.now())
-      interval = window.setInterval(() => setNow(Date.now()), 30_000)
-    }, 60_000 - (current.getSeconds() * 1000 + current.getMilliseconds()))
+      tick()
+      if (planner.alarms.some(a => a.source === 'event' && a.at > now && a.at <= Date.now())) void calendar.refresh()
+    }, Math.max(1, deadline - Date.now()))
+    window.addEventListener('focus', tick)
     return () => {
       window.clearTimeout(timeout)
-      window.clearInterval(interval)
+      window.removeEventListener('focus', tick)
     }
-  }, [layout, state, prefs.compactClock])
+  }, [now, planner.alarms, calendar.refresh])
 
   const cards = useMemo(() => {
     const ids = visibleCardIds(prefs)
@@ -341,7 +348,7 @@ export function App() {
   const seenNotice = useRef('')
   useEffect(() => {
     const n = notices.latest
-    if (notices.dnd && hud.warning) {
+    if ((notices.dnd || !prefs.enabledCards.notifications || (!n && seenNotice.current)) && hud.warning) {
       window.clearTimeout(hudTimeout.current)
       setHud(prev => ({ text: '', serial: prev.serial }))
       setLayout(returnTo.current)
@@ -349,7 +356,7 @@ export function App() {
     if (!n || seenNotice.current === n.id) return
     seenNotice.current = n.id
     if (n.read || notices.dnd || !prefs.enabledCards.notifications) return
-    showHud(n.agent ? t('notice.low', { name: n.agent, value: n.value })
+    showHud(n.target ? alarmText(n.target, t) : n.agent ? t('notice.low', { name: n.agent, value: n.value })
       : t('notice.new', { version: n.value }), undefined, true)
   }, [notices.latest, notices.dnd, hud.warning, prefs.enabledCards.notifications, showHud, t])
 
@@ -587,7 +594,7 @@ export function App() {
     change('expanded')
     dwell.cancel()
     if (native) void invoke('window_engage').catch(() => setInputWarning(true))
-    requestAnimationFrame(() => { if (!latest.current.locked) document.getElementById(`tab-${card}`)?.focus() })
+    requestAnimationFrame(() => { if (!latest.current.locked && !document.activeElement?.closest('#panel-calendar')) document.getElementById(`tab-${card}`)?.focus() })
   }
 
   function collapse() {
@@ -740,7 +747,14 @@ export function App() {
 
   const context: CardsContext = {
     detail, openDetail, monitor, notices,
-    go: agent => {
+    planner,
+    go: (agent, target) => {
+      if (target) {
+        if (!prefs.enabledCards.calendar) return openSettingsTab('pages')
+        planner.locate({ ...target })
+        selectCard('calendar')
+        return
+      }
       setDetail(null)
       if (agent && prefs.enabledCards.agents) selectCard('agents')
       else openSettingsTab(agent ? 'pages' : 'updates')
@@ -801,7 +815,8 @@ export function App() {
   const mediaDetail = detail?.kind === 'media'
   const panel = mediaDetail ? 'media' : selected
   const split = !locked && prefs.enabledCards.media && ['agents', 'calendar', 'weather', 'clipboard'].includes(selected)
-  const primaryCard = activity === 'media' || activity === 'weather' ? activity
+  const upcoming = state === 'silent' && !notices.dnd && prefs.enabledCards.calendar ? planner.next : undefined
+  const primaryCard = upcoming ? 'calendar' : activity === 'media' || activity === 'weather' ? activity
     : activity === 'quota' || activity === 'agent' ? 'agents'
     : activity === 'load' ? 'monitor' : activity === 'alert' ? 'notifications' : selected
   const song = [media.session?.title, media.session?.artist].filter(Boolean).join(' · ')
@@ -832,13 +847,19 @@ export function App() {
       <div className={`island ${capsule}`} ref={island}>
       <div className="compact-view" data-activity={activity} aria-hidden={layout !== 'compact'} inert={layout !== 'compact'}>
         <button ref={compact} className="compact-expand" tabIndex={layout === 'compact' ? 0 : -1}
-          aria-hidden={layout !== 'compact'} disabled={passthrough && layout === 'compact'} aria-label={activity ? t('app.expand') + ' · ' + (mainMetric?.text ?? displayedAgent?.name ?? t(cardTitleKeys[primaryCard])) : t('app.expand')}
+          aria-hidden={layout !== 'compact'} disabled={passthrough && layout === 'compact'} aria-label={upcoming ? (upcoming.title || t('plan.focus')) + ' ' + new Date(upcoming.time).toLocaleString(resolvedLocale) : activity ? t('app.expand') + ' · ' + (mainMetric?.text ?? displayedAgent?.name ?? t(cardTitleKeys[primaryCard])) : t('app.expand')}
           title={t(platformLabelKeys[mode])} onClick={() => {
             if (passthrough) return
             if (activity === 'alert' && !prefs.enabledCards.notifications) openSettingsTab('updates')
-            else expand(primaryCard, true)
+            else {
+              if (upcoming) planner.locate({ ...upcoming })
+              expand(primaryCard, true)
+            }
           }}>
-          {indicator ? <span className="indicator-dots" /> : state === 'silent' ? (prefs.compactClock
+          {indicator ? <span className="indicator-dots" /> : upcoming ? <>
+            <Icon name="calendar" /><span className="song-title">{upcoming.title || t('plan.focus')}</span>
+            <span>{new Date(upcoming.time).toLocaleString(resolvedLocale, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
+          </> : state === 'silent' ? (prefs.compactClock
             ? <><i className="silent-dot" /><span className="silent-clock">{clockText}</span>
               {notices.dnd && <span className="muted-label">{t('notice.dnd')}</span>}</>
             : <><i className="silent-dot" /><span className="silent-brand">OmniIsland</span></>) : activity === 'media' ? <>

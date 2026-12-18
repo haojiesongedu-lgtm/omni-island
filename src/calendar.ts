@@ -1,3 +1,4 @@
+import { eventLeads, rememberLead } from './planner'
 import { invoke } from '@tauri-apps/api/core'
 import { emit, listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
@@ -77,6 +78,13 @@ export function useCalendar(range?: CalendarRange, enabled = true) {
     try {
       const status = await invoke<CalendarStatusExtended>('calendar_status', { startMs, endMs })
       if (request === revision.current) {
+        if (status.nativeSync && status.permission === 'authorized') {
+          const leads = eventLeads()
+          status.events = status.events.map(event => {
+            const row = leads.find(([id, start]) => id === event.id && start === event.startMs)
+            return row ? { ...event, reminderMinutes: row[2] } : event
+          })
+        }
         setSnapshot({ startMs, endMs, status })
         if (status.permission === 'authorized') {
           setLastSyncedAt(typeof status.syncedAtMs === 'number' ? status.syncedAtMs : Date.now())
@@ -171,8 +179,9 @@ export function useCalendar(range?: CalendarRange, enabled = true) {
   }
 
   async function saveEvent(payload: CalendarUpsertExtended) {
-    const result = await invoke<{ ok: boolean; error?: string }>('calendar_upsert_event', { payload })
+    const result = await invoke<{ ok: boolean; error?: string; id?: string }>('calendar_upsert_event', { payload })
     if (!result.ok) throw new Error(result.error || '保存失败')
+    if (status?.nativeSync && result.id) rememberLead(result.id, payload.startMs, payload.reminderMinutes)
     await refresh()
     void emit(CALENDAR_CHANGED)
   }
@@ -180,6 +189,7 @@ export function useCalendar(range?: CalendarRange, enabled = true) {
   async function deleteEvent(id: string) {
     const result = await invoke<{ ok: boolean; error?: string }>('calendar_delete_event', { id })
     if (!result.ok) throw new Error(result.error || '删除失败')
+    if (status?.nativeSync) rememberLead(id)
     await refresh()
     void emit(CALENDAR_CHANGED)
   }
