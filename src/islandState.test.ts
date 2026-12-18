@@ -30,6 +30,17 @@ describe('desktop presentation', () => {
     expect(lowQuota([{ ...agent, primaryQuota: { ...quota, remainingPercent: 0 }, secondaryQuota: quota }])?.quota.remainingPercent).toBe(0)
   })
 
+  it('excludes only the visible agent, account and window before ranking badges', () => {
+    const primaryQuota = { label: '5h', remainingPercent: 10, resetAtMs: 200 }
+    const pinned = { id: 'a', quotaScope: 'one', primaryQuota } as AgentUsage
+    expect(lowQuota([pinned], pinned)).toBeUndefined()
+    const secondaryQuota = { ...pinned.primaryQuota!, label: 'week', remainingPercent: 25 }
+    expect(lowQuota([{ ...pinned, secondaryQuota }], pinned)?.quota).toBe(secondaryQuota)
+    for (const other of [{ ...pinned, id: 'b' }, { ...pinned, quotaScope: 'two' }]) {
+      expect(lowQuota([pinned, other], pinned)?.agent).toBe(other)
+    }
+  })
+
   it('maps screens and wraps keyboard tab targets', () => {
     expect(screenFor('mac_top', 178)).toBe('mac_notch')
     expect(screenFor('mac_top', 0)).toBe('mac_external')
@@ -49,7 +60,7 @@ describe('desktop activity controls', () => {
   it('keeps playback and pins stable while collecting independent alerts', () => {
     expect(compactActivities(input)).toEqual({ primary: 'media', quotaBadge: true, noticeBadge: true })
     expect(compactActivities({ ...input, pin: 'weather' }).primary).toBe('weather')
-    expect(compactActivities({ ...input, pin: 'agent' }).quotaBadge).toBe(false)
+    expect(compactActivities({ ...input, pin: 'agent' }).quotaBadge).toBe(true)
     expect(compactActivities({ ...input, dnd: true })).toEqual({ primary: 'media', quotaBadge: false, noticeBadge: false })
     expect(compactActivities({ ...input, dual: false })).toEqual({ primary: 'quota', quotaBadge: false, noticeBadge: false })
     expect(compactActivities({ ...input, playing: false, agent: false, load: false, dnd: true }).primary).toBeNull()

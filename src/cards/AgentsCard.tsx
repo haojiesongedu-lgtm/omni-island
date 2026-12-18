@@ -40,7 +40,7 @@ export function useAgentsUsage(active: boolean) {
   }, [])
 
   useEffect(() => {
-    void refresh()
+    if (active || revision.current === 0) void refresh()
     const timer = window.setInterval(() => void refresh(), active ? 30_000 : 120_000)
     return () => window.clearInterval(timer)
   }, [active, refresh])
@@ -55,7 +55,7 @@ const QUOTA_LABEL_KEYS: Record<string, TranslationKey> = {
   '次窗口额度': 'agents.quota.label.secondary',
 }
 
-function formatQuotaLabel(label: string, t: ReturnType<typeof createTranslator>) {
+export function formatQuotaLabel(label: string, t: ReturnType<typeof createTranslator>) {
   const key = QUOTA_LABEL_KEYS[label]
   return key ? t(key) : label
 }
@@ -98,7 +98,7 @@ export function AgentsCard({ usage, id, onOpen }: { usage: ReturnType<typeof use
   const [page, setPage] = useState(0)
   const agents = data?.agents ?? []
   const pages = Math.ceil(agents.length / 3)
-  const visibleAgents = agents.slice(page * 3, page * 3 + 3)
+  const visibleAgents = agents.slice((page % (pages || 1)) * 3).slice(0, 3)
   const detail = agents.find(a => a.id === id)
 
   if (detail) return <div className="reading detail-content agent-detail">
@@ -114,7 +114,7 @@ export function AgentsCard({ usage, id, onOpen }: { usage: ReturnType<typeof use
           <b>{t('agents.quota.remaining', { percent: Math.round(quota.remainingPercent) })}</b>
         </div>
         <div className={`brim-bar ${detail.id}`}>
-          <span className={quota.remainingPercent <= 15 ? 'warn' : ''} style={{ width: `${Math.max(0, Math.min(100, quota.remainingPercent))}%` }} />
+          <span className={quota.remainingPercent <= 15 ? 'warn' : quota.remainingPercent <= 25 ? 'low' : ''} style={{ width: `${Math.max(0, Math.min(100, quota.remainingPercent))}%` }} />
         </div>
       </div>)}
       {!detail.primaryQuota && !detail.secondaryQuota && <span>{t('agents.quota.unknown')}</span>}
@@ -137,7 +137,7 @@ export function AgentsCard({ usage, id, onOpen }: { usage: ReturnType<typeof use
         <Icon name="refresh" size={14} />
       </button>
     </div>
-    {!data ? <p className="empty-note">{loading ? t('agents.empty.scanning') : t('agents.quota.unknown')}</p> :
+    {!agents.length ? <p className="empty-note">{loading ? t('agents.empty.scanning') : t('agents.empty.none')}</p> :
       <div className="agents-brim-columns">
         {visibleAgents.map(agent => {
           const quotas = [agent.primaryQuota, agent.secondaryQuota].filter((q): q is NonNullable<typeof q> => Boolean(q))
@@ -158,7 +158,7 @@ export function AgentsCard({ usage, id, onOpen }: { usage: ReturnType<typeof use
                     {reset && <span className="brim-quota-reset">{reset}</span>}
                   </div>
                   <div className={`brim-bar ${agent.id}`}>
-                    <span className={quota.remainingPercent <= 15 ? 'warn' : ''}
+                    <span className={quota.remainingPercent <= 15 ? 'warn' : quota.remainingPercent <= 25 ? 'low' : ''}
                       style={{ width: `${Math.max(0, Math.min(100, quota.remainingPercent))}%` }} />
                   </div>
                 </div>

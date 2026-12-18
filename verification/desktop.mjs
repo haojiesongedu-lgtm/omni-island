@@ -24,7 +24,7 @@ function install(mockIPC, mockWindows, { mode, theme, settings }) {
       if (cmd === 'window_mode')
         return { mode, notchWidth: mode === 'mac_top' ? 190 : 0 }
       if (cmd === 'app_platform_info')
-        return { os: 'linux', version: '0.5.0', arch: 'x64' }
+        return { os: 'linux', version: '0.5.1', arch: 'x64' }
       if (cmd === 'clipboard_status') return { entries: [], active: true }
       if (cmd === 'agents_usage_snapshot') {
         const q = {

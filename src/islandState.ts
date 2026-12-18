@@ -17,9 +17,12 @@ export function islandState(input: {
   return input.activity ? 'activity' : 'silent'
 }
 
-export function lowQuota(agents: AgentUsage[]) {
+export function lowQuota(agents: AgentUsage[], displayed?: AgentUsage) {
+  const shown = displayed?.primaryQuota ?? displayed?.secondaryQuota
   return agents.flatMap(agent => [agent.primaryQuota, agent.secondaryQuota]
-    .filter(quota => quota && quota.remainingPercent <= 25)
+    .filter(quota => quota && quota.remainingPercent <= 25 &&
+      !(agent.id === displayed?.id && agent.quotaScope === displayed?.quotaScope &&
+        quota.label === shown?.label && quota.resetAtMs === shown.resetAtMs))
     .map(quota => ({ agent, quota: quota! })))
     .sort((a, b) => a.quota.remainingPercent - b.quota.remainingPercent)[0]
 }
@@ -52,11 +55,13 @@ export function freshAgent(agent: AgentUsage, now: number): AgentUsage {
 
 export function crossings(previous: Map<string, number>, agents: AgentUsage[]) {
   const events = []
+  const observed = new Set<string>()
   for (const agent of agents) {
     if (!agent.quotaScope) continue
     for (const quota of [agent.primaryQuota, agent.secondaryQuota]) {
       if (!quota) continue
       const key = JSON.stringify([agent.id, agent.quotaScope, quota.label, quota.resetAtMs])
+      observed.add(key)
       const before = previous.get(key)
       previous.set(key, quota.remainingPercent)
       if (before !== undefined && before > 25 && quota.remainingPercent <= 25) {
@@ -64,6 +69,7 @@ export function crossings(previous: Map<string, number>, agents: AgentUsage[]) {
       }
     }
   }
+  for (const key of previous.keys()) if (!observed.has(key)) previous.delete(key)
   return events
 }
 
@@ -76,7 +82,7 @@ export function compactActivities(input: {
   const primary = dual && focus ? focus : activityFor(alert, playing, agent, load, pin, low, dnd)
   return {
     primary,
-    quotaBadge: dual && !dnd && low && primary !== 'quota' && primary !== 'agent',
+    quotaBadge: dual && !dnd && low && primary !== 'quota',
     noticeBadge: dual && !dnd && alert && primary !== 'alert',
   }
 }

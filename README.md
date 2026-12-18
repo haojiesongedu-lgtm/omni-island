@@ -2,7 +2,7 @@
 
 OmniIsland 是常驻桌面顶部的跨平台五态灵动岛。展开后可以控制音乐（含进度拖动、同步歌词与输出设备）、暂存文件路径、查看天气与预警、管理月/周日历日程与提醒、搜索与恢复剪贴板历史（含图片与敏感过滤）、查看本机 Agent 剩余额度、系统监控及通知中心。
 
-[下载安装](https://github.com/haojiesongedu-lgtm/omni-island/releases/latest) · [v0.5.0 更新说明](docs/releases/v0.5.0.md) · [v0.4.2 更新说明](docs/releases/v0.4.2.md) · [历史版本](https://github.com/haojiesongedu-lgtm/omni-island/releases) · [开发、验收与发布](docs/maintenance.md)
+[下载安装](https://github.com/haojiesongedu-lgtm/omni-island/releases/latest) · [v0.5.1 更新说明](docs/releases/v0.5.1.md) · [v0.5.0 更新说明](docs/releases/v0.5.0.md) · [v0.4.2 更新说明](docs/releases/v0.4.2.md) · [历史版本](https://github.com/haojiesongedu-lgtm/omni-island/releases) · [开发、验收与发布](docs/maintenance.md)
 
 **升级提醒**　每次启动默认记录新复制的文本。处理敏感信息前，请在「剪贴板」页暂停记录，已有历史可单独清空。
 
@@ -65,12 +65,14 @@ OmniIsland 是常驻桌面顶部的跨平台五态灵动岛。展开后可以控
 
 ## Agent 数字从哪里来
 
-应用启动时读取一次本机记录，展开 Agent 页时再刷新，停留期间每 30 秒刷新，也可手动刷新。隐藏页面不会关闭启动扫描。扫描不向服务商查询账户余额，刷新失败时额度显示未知。后台每两分钟刷新一次。只有同一账户、同一窗口的剩余额度从高于 25% 降至 25% 或以下时才提醒一次。首次读到低值、持续下降或跨账户切换不会触发穿越提醒。
+应用启动时读取一次本机记录，展开 Agent 页时再刷新，停留期间每 30 秒刷新，也可手动刷新。隐藏页面不会关闭启动扫描。扫描不向服务商查询账户余额，刷新失败时额度显示未知。后台每两分钟刷新一次。只有同一账户、同一窗口的剩余额度从高于 25% 降至 25% 或以下时才提醒一次。首次读到低值、从未知恢复、持续下降或跨账户切换不会触发穿越提醒。
 
 | 工具 | 本机来源 | 可以判断的内容 |
 | --- | --- | --- |
 | Codex CLI | `CODEX_HOME/sessions`，未指定时用 `~/.codex/sessions` 下的 JSONL | 按本地日期汇总今日会话和可计算的 Token。按最近活动会话的账户匹配 5 小时和每周额度，账户不明时额度未知。显示剩余比例及可用的重置时间 |
 | Claude Code | `~/.claude/stats-cache.json` 和 `~/.claude/projects` 下的 JSONL 修改时间 | 缓存中的今日会话数、累计 Token 和最近活动线索，无账户额度 |
 | Gemini / Antigravity、Qoder、Cursor | 命令行程序或部分 macOS 应用目录 | 只检测安装，无法判断会话、Token 或额度 |
+
+损坏、读错或身份冲突的 Codex 会话不计入统计，数字可能只覆盖部分文件。如果无法确认最近活动的账户，两项额度都显示未知。收起时显示 Agent、窗口和剩余百分比，5h 表示五小时，7d 表示每周。固定 Agent 时，双活动徽标优先显示其他窗口或账户中剩余比例最低的一项。剩余 25% 及以下显示警告，15% 及以下显示红色。
 
 「活跃」表示最近 15 分钟内有活动线索。**未知不等于零**。文件不可读、字段缺失、窗口过期或已重置时，相关数字可能缺失。请检查应用进程可见的环境变量和记录目录，在工具产生新记录后刷新。反馈问题时请隐藏会话内容、路径和剪贴板文本。

@@ -174,6 +174,7 @@ struct CodexSession {
     last_activity: Option<i64>,
     account: Option<String>,
     ambiguous: bool,
+    damaged: bool,
     counts: Vec<(i64, u64)>,
     quotas: [Option<(i64, RateWindow)>; 2],
 }
@@ -190,7 +191,13 @@ impl CodexSession {
                 .filter(|id| !id.trim().is_empty());
             self.ambiguous |= prior_activity && self.account != account;
             self.account = account;
-            return payload.id.or(payload.session_id);
+            if let (Some(id), Some(alias)) = (&payload.id, &payload.session_id) {
+                self.ambiguous |= id != alias;
+            }
+            return payload
+                .id
+                .or(payload.session_id)
+                .filter(|id| !id.trim().is_empty());
         }
         if line.kind != "event_msg" || payload.kind.as_deref() != Some("token_count") {
             return None;
@@ -269,10 +276,15 @@ fn read_codex_session(reader: impl BufRead, now: i64) -> (Option<String>, CodexS
     let mut session = CodexSession::default();
     for line in reader.lines() {
         let Ok(line) = line else {
-            session.ambiguous = true;
+            session.damaged = true;
             break;
         };
+        if line.trim().is_empty() {
+            continue;
+        }
         if !line.contains("session_meta") && !line.contains("token_count") {
+            // Validate the JSON envelope without retaining unrelated event contents.
+            session.damaged |= serde_json::from_str::<serde::de::IgnoredAny>(&line).is_err();
             continue;
         }
         if let Ok(record) = serde_json::from_str::<CodexLine>(&line) {
@@ -281,9 +293,17 @@ fn read_codex_session(reader: impl BufRead, now: i64) -> (Option<String>, CodexS
                 .as_deref()
                 .and_then(|raw| DateTime::parse_from_rfc3339(raw).ok())
                 .map(|timestamp| timestamp.timestamp_millis());
+            session.damaged |= at.is_none()
+                && (record.kind == "session_meta"
+                    || record.payload.kind.as_deref() == Some("token_count"));
             if at.is_none_or(|at| at <= now) {
-                id = session.ingest(record, at).or(id);
+                if let Some(next) = session.ingest(record, at) {
+                    session.ambiguous |= id.as_ref().is_some_and(|old| old != &next);
+                    id = Some(next);
+                }
             }
+        } else {
+            session.damaged = true;
         }
     }
     (id, session)
@@ -407,33 +427,52 @@ fn scan_codex(home: Option<&Path>, now: i64) -> AgentUsage {
                 .earliest()
         })
         .map_or(now, |dt| dt.timestamp_millis());
-    let mut sessions: HashMap<(Option<String>, String), CodexSession> = HashMap::new();
-    let mut readable = false;
-    let mut incomplete = false;
+    let mut files = Vec::new();
     if let Some(codex) = codex {
-        let root = codex.join("sessions");
-        let mut files = Vec::new();
-        collect_recent_files(&root, "jsonl", 4, &mut files);
-        for (_, path) in files
-            .into_iter()
-            .filter(|(ms, _)| *ms >= today_start.min(now - ONE_WEEK * 60_000))
-        {
-            let Ok(file) = File::open(&path) else {
-                incomplete = true;
-                continue;
-            };
-            let (id, session) = read_codex_session(BufReader::new(file), now);
-            incomplete |= session.ambiguous;
-            if session.last_activity.is_some() {
-                readable = true;
-                let id = id.unwrap_or_else(|| path.to_string_lossy().into_owned());
-                let key = (session.account.clone(), id);
-                sessions.entry(key).or_default().merge(session);
-            }
-        }
+        collect_recent_files(&codex.join("sessions"), "jsonl", 4, &mut files);
     }
-    let mut agent = codex_usage(&sessions, readable && !incomplete, installed, today_start, now);
+    let mut agent = scan_codex_files(files, installed, today_start, now);
     agent.source_kind = resolve_source_kind(has_desktop, has_cli).into();
+    agent
+}
+
+fn scan_codex_files(
+    files: Vec<(i64, PathBuf)>,
+    installed: bool,
+    today_start: i64,
+    now: i64,
+) -> AgentUsage {
+    let mut sessions: HashMap<(Option<String>, String), CodexSession> = HashMap::new();
+    let mut uncertain = None;
+    for (modified, path) in files {
+        if modified < today_start.min(now - ONE_WEEK * 60_000) {
+            continue;
+        }
+        let Ok(file) = File::open(&path) else {
+            uncertain = uncertain.max(Some(modified.min(now)));
+            continue;
+        };
+        let (id, session) = read_codex_session(BufReader::new(file), now);
+        if session.damaged || session.ambiguous || session.last_activity.is_none() {
+            // A partial read may omit newer events. For identity conflicts we know the event time.
+            uncertain = uncertain.max(session.last_activity);
+            if session.damaged || session.last_activity.is_none() {
+                uncertain = uncertain.max(Some(modified.min(now)));
+            }
+            continue;
+        }
+        let key = (
+            session.account.clone(),
+            id.unwrap_or_else(|| path.to_string_lossy().into_owned()),
+        );
+        sessions.entry(key).or_default().merge(session);
+    }
+    let mut agent = codex_usage(&sessions, !sessions.is_empty(), installed, today_start, now);
+    if uncertain.is_some() && uncertain >= agent.last_active_ms {
+        agent.primary_quota = None;
+        agent.secondary_quota = None;
+        agent.quota_scope = None;
+    }
     agent
 }
 
@@ -845,6 +884,72 @@ mod tests {
         let after_reset = codex_usage(&sessions, true, true, day, primary.reset_at_ms.unwrap());
         assert!(after_reset.primary_quota.is_none());
         assert!(after_reset.secondary_quota.is_some());
+    }
+
+    #[test]
+    fn scan_codex_isolates_bad_files_and_never_falls_back_across_accounts() {
+        let root = std::env::temp_dir().join(format!("omni-scan-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let day = DateTime::parse_from_rfc3339("2026-01-02T00:00:00Z")
+            .unwrap()
+            .timestamp_millis();
+        let now = day + 600_000;
+        let write = |name: &str, content: &str| {
+            let path = root.join(name);
+            fs::write(&path, content).unwrap();
+            path
+        };
+        let fixture = r#"{"timestamp":"2026-01-02T00:00:00Z","type":"session_meta","payload":{"id":"same","creator_account_id":"first"}}
+{"timestamp":"2026-01-02T00:05:00Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":42}},"rate_limits":{"primary":{"used_percent":90,"window_minutes":300}}}}"#;
+        let good = write("good", fixture);
+        let scan = |time, path| {
+            scan_codex_files(
+                vec![(day + 300_000, good.clone()), (time, path)],
+                true,
+                day,
+                now,
+            )
+        };
+        let conflict = format!(
+            "{}\n{}",
+            fixture,
+            fixture.lines().next().unwrap().replace("first", "second")
+        );
+        let broken = write("broken", "{\"type\":\"token_count\"");
+        let invalid = write("invalid", &conflict.replace("00:05", "00:03"));
+        let missing = root.join("missing");
+        for path in [&broken, &invalid, &missing] {
+            let usage = scan(day + 180_000, path.clone());
+            assert_eq!(usage.today_sessions, Some(1));
+            assert_eq!(usage.total_tokens, Some(42));
+            assert_eq!(usage.primary_quota.unwrap().remaining_percent, 10.0);
+        }
+        let read_error = root.join("read_error");
+        fs::write(&read_error, [0xff]).unwrap();
+        let truncated = write("truncated", &format!("{fixture}\n{{"));
+        for path in [
+            broken,
+            truncated,
+            missing,
+            read_error,
+            write("conflict", &conflict.replace("00:05", "00:06")),
+        ] {
+            let usage = scan(now, path);
+            assert_eq!(usage.today_sessions, Some(1));
+            assert_eq!(usage.total_tokens, Some(42));
+            assert!(usage.quota_scope.is_none() && usage.primary_quota.is_none());
+        }
+        let other = fixture
+            .replace("first", "second")
+            .replace("primary", "secondary")
+            .replace("300}", "10080}");
+        let tied = scan(now, write("tied", &other));
+        assert!(tied.quota_scope.is_none());
+        let usage = scan(now, write("later", &other.replace("00:05", "00:07")));
+        assert_eq!(usage.today_sessions, Some(2));
+        assert_eq!(usage.total_tokens, Some(84));
+        assert!(usage.primary_quota.is_none() && usage.secondary_quota.is_some());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -547,7 +547,7 @@ body.settings-body { background: var(--settings-bg); color: var(--text); }
 .activity-chip:hover, .nav-pill:hover, .side-actions button:hover { background: var(--surface-hover); }
 [data-notch=true][data-state=activity] .compact-view:has(.activity-chip, .compact-gear-btn) .compact-expand { max-width: calc((100% - var(--notch)) / 2 - 4px); margin-right: auto; }
 [data-notch=true] .activity-chip { padding-inline: 6px; }
-[data-notch=true] .compact-view:has(.compact-gear-btn) .activity-chip span { display: none; }
+[data-notch=true] .compact-view:has(.compact-gear-btn) .unread-chip span { display: none; }
 [data-notch=true][data-state=silent] .compact-expand { justify-content: space-between; }
 [data-notch=true][data-state=silent] .muted-label { display: none; }
 .muted-label { font-size: 10px; color: var(--blue); }
@@ -626,11 +626,50 @@ body.settings-body { background: var(--settings-bg); color: var(--text); }
 }
 @media (max-width: 510px) {
   .window-controls { gap: 4px; }
-  .activity-chip span { display: none; }
+  .unread-chip span { display: none; }
   [data-notch=true] .song-title, [data-notch=true] .eq { display: none; }
 }
 .platform-note { max-width: 72px; white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 @media (max-width: 500px) { .platform-note { max-width: 16px; } }
 @media (min-width: 640px) {
   .card-tabs .top-icon-btn:has(span) svg { display: none; }
+}
+
+/* Keep the quota on one side of the camera even without a second activity. */
+[data-notch=true][data-state=activity] .compact-view .compact-expand:has(.quota-value) {
+  max-width: calc((100% - var(--notch)) / 2 - 2px);
+  margin-right: auto;
+}
+.compact-view:has(.quota-chip) { gap: 3px; padding-inline: 8px; }
+.compact-view:has(.quota-chip) .unread-chip { padding-inline: 4px; }
+.compact-view:has(.quota-chip) .unread-chip span { display: none; }
+.compact-view .quota-chip { padding: 2px 5px; max-width: 112px; }
+.compact-view .quota-chip:has([data-level=critical]) { color: var(--red); }
+.quota-value {
+  display: flex; min-width: 0; align-items: center; gap: 4px;
+  font-size: 11px; line-height: 13px; white-space: nowrap;
+}
+.quota-value b, .quota-value small {
+  min-width: 0; overflow: hidden; text-overflow: ellipsis;
+}
+.quota-value small { font-size: 10px; flex-shrink: 0; max-width: 42px; }
+.quota-value[data-level=low] { color: var(--amber); }
+.quota-value[data-level=critical] { color: var(--red); }
+.brim-bar.codex span.low, .brim-bar span.low, .quota-bar span.low { background: var(--amber); }
+[data-notch=true] .compact-view .quota-chip {
+  width: min(98px, calc((100% - var(--notch)) / 2 - 4px));
+}
+[data-notch=true] .compact-view:has(.unread-chip) .quota-chip { width: calc((100% - var(--notch)) / 2 - 36px); }
+[data-notch=true] .compact-view:has(.compact-gear-btn) .quota-chip { width: calc((100% - var(--notch)) / 2 - 32px); }
+[data-notch=true] .compact-view:has(.compact-gear-btn):has(.unread-chip) .quota-chip { width: calc((100% - var(--notch)) / 2 - 64px); }
+[data-notch=true] .quota-chip .quota-value {
+  display: grid; grid-template-columns: 1fr auto; gap: 0 2px; font-size: 10px;
+}
+[data-notch=true] .quota-chip b { grid-column: 1 / -1; }
+@media (max-width: 533px) {
+  [data-notch=true] .compact-view:has(.quota-chip) :is(.song-title, .eq) { display: none; }
+  .agents-brim-columns { grid-template-columns: repeat(auto-fit,minmax(min(136px,100%),1fr)); }
+}
+.compact-view[data-activity=agent] .compact-metric {
+  display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }

@@ -86,8 +86,11 @@ describe('local quota snapshots', () => {
     const previous = new Map<string, number>()
     const count = (value: number, scope?: string, reset?: number) =>
       crossings(previous, [sample(value, scope, reset)]).length
-    expect([count(20), count(26), count(25, 'b'), count(25), count(15), count(0)]).toEqual([0, 0, 0, 1, 0, 0])
-    expect([count(80), count(10, 'a', 300), count(24)]).toEqual([0, 0, 1])
+    expect([count(20), count(26), count(25, 'b'), count(25), count(15), count(0)]).toEqual([0, 0, 0, 0, 0, 0])
+    expect([count(80), count(10, 'a', 300), count(24), count(26), count(25)]).toEqual([0, 0, 0, 0, 1])
+    count(90)
+    crossings(previous, [sample(0, '')])
+    expect(count(5)).toBe(0)
   })
 
   it('expires at the first deadline and drops unidentified accounts', () => {

@@ -23,7 +23,7 @@ import {
   WHEEL_GAP_MS,
 } from './interaction'
 import type { IslandCardId, Preferences } from './interaction'
-import { AgentsCard, AgentsCompanion, useAgentsUsage } from './cards/AgentsCard'
+import { AgentsCard, AgentsCompanion, formatQuotaLabel, useAgentsUsage } from './cards/AgentsCard'
 import { CalendarCard, CalendarCompanion } from './cards/CalendarCard'
 import { useCalendar, useCalendarRequesting } from './calendar'
 import { localDayRange } from './calendarDates'
@@ -256,9 +256,9 @@ export function App() {
   const pendingUpdate = hasPendingUpdateBadge(prefs.autoCheckUpdate, availableUpdateVersion, dismissedUpdateVersion)
 
   const enabledAgents = prefs.enabledCards.agents ? agents.data?.agents ?? [] : []
-  const low = lowQuota(enabledAgents)
   const activeAgent = enabledAgents.find(a => a.status === 'active')
   const pinnedAgent = prefs.compactDisplay === 'agents' ? enabledAgents.find(a => a.primaryQuota || a.secondaryQuota) : undefined
+  const low = lowQuota(enabledAgents, prefs.dualActivity ? pinnedAgent : undefined)
   const pinnedWeather = prefs.compactDisplay === 'weather' && prefs.enabledCards.weather ? weather.data : null
   const notices = useNotices(pendingUpdate ? availableUpdateVersion : null, enabledAgents)
   const hasUpdateBadge = pendingUpdate && !notices.dnd
@@ -805,8 +805,21 @@ export function App() {
     : activity === 'quota' || activity === 'agent' ? 'agents'
     : activity === 'load' ? 'monitor' : activity === 'alert' ? 'notifications' : selected
   const song = [media.session?.title, media.session?.artist].filter(Boolean).join(' · ')
-  const displayedAgent = pinnedAgent ?? activeAgent
+  const displayedAgent = activity === 'quota' ? low?.agent : activity === 'agent' ? pinnedAgent ?? activeAgent : undefined
   const quota = activity === 'quota' ? low?.quota : displayedAgent?.primaryQuota ?? displayedAgent?.secondaryQuota
+  const metric = (name: string, q: NonNullable<typeof quota>) => {
+    const label = formatQuotaLabel(q.label, t)
+    const percent = Math.round(q.remainingPercent) + '%'
+    const short = q.label === '5h 额度' ? '5h' : q.label === '周额度' ? '7d' : label
+    return {
+      text: [name, label, percent].join(' · '),
+      content: <span className="quota-value" data-level={q.remainingPercent <= 15 ? 'critical' : q.remainingPercent <= 25 ? 'low' : 'normal'}>
+        <b>{name}</b><small>{short}</small><strong>{percent}</strong>
+      </span>,
+    }
+  }
+  const mainMetric = displayedAgent && quota ? metric(displayedAgent.name, quota) : undefined
+  const badge = low && metric(low.agent.name, low.quota)
   const live = visible && pageVisible && !indicator && state !== 'silent'
   const clock = new Date(now)
   const clockText = `${String(clock.getHours()).padStart(2, '0')}:${String(clock.getMinutes()).padStart(2, '0')}`
@@ -819,7 +832,7 @@ export function App() {
       <div className={`island ${capsule}`} ref={island}>
       <div className="compact-view" data-activity={activity} aria-hidden={layout !== 'compact'} inert={layout !== 'compact'}>
         <button ref={compact} className="compact-expand" tabIndex={layout === 'compact' ? 0 : -1}
-          aria-hidden={layout !== 'compact'} disabled={passthrough && layout === 'compact'} aria-label={activity ? t('app.expand') + ' · ' + t(cardTitleKeys[primaryCard]) : t('app.expand')}
+          aria-hidden={layout !== 'compact'} disabled={passthrough && layout === 'compact'} aria-label={activity ? t('app.expand') + ' · ' + (mainMetric?.text ?? displayedAgent?.name ?? t(cardTitleKeys[primaryCard])) : t('app.expand')}
           title={t(platformLabelKeys[mode])} onClick={() => {
             if (passthrough) return
             if (activity === 'alert' && !prefs.enabledCards.notifications) openSettingsTab('updates')
@@ -838,17 +851,14 @@ export function App() {
           </> : activity === 'load' ? <>
             <LoadIcon /><span className="compact-metric">{Math.round(Math.max(monitor.sample?.cpu ?? 0, monitor.sample?.memory ?? 0))}%</span>
           </> : activity === 'agent' || activity === 'quota' ? <>
-            <Icon name="agents" /><span className="compact-metric">
-              <i className={activity === 'quota' && quota && quota.remainingPercent <= 15 ? 'agent-dot critical' : 'agent-dot active'} />
-              {quota ? Math.round(quota.remainingPercent) + '%' : t('desk.activity')}
-            </span>
+            {mainMetric?.content ?? <span className="compact-metric">{displayedAgent?.name} · {t('desk.activity')}</span>}
           </> : <>
             <Icon name="bell" /><span className="compact-metric">{notices.unread || ''}</span>
           </>}
         </button>
-        {!indicator && quotaBadge && low && <button className="activity-chip quota-chip"
-          aria-label={t('notice.low', { name: low.agent.name, value: Math.round(low.quota.remainingPercent) })}
-          onClick={() => expand('agents', true)}><span>{low.agent.name} </span>{Math.round(low.quota.remainingPercent)}%</button>}
+        {!indicator && quotaBadge && badge && <button className="activity-chip quota-chip"
+          aria-label={badge.text} title={badge.text}
+          onClick={() => expand('agents', true)}>{badge.content}</button>}
         {!indicator && noticeBadge && prefs.enabledCards.notifications && notices.unread > 0 &&
           <button className="activity-chip unread-chip" aria-label={t('notice.unread') + ' ' + notices.unread}
             onClick={() => expand('notifications', true)}>{notices.unread} <span>{t('notice.unread')}</span></button>}
