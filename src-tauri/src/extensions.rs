@@ -29,18 +29,22 @@ pub struct ExtensionsSnapshot {
 #[derive(Debug, Deserialize)]
 struct ManifestFile {
     #[serde(default)]
-    items: Vec<LocalExtensionItem>,
+    items: Vec<serde_json::Value>,
 }
 
 fn default_manifest_path() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(|home| PathBuf::from(home).join(".omni-island").join("extensions.json"))
+        .map(|home| {
+            PathBuf::from(home)
+                .join(".omni-island")
+                .join("extensions.json")
+        })
 }
 
 pub fn load_extensions_from_path(path: &Path) -> ExtensionsSnapshot {
     let display_path = path.to_string_lossy().to_string();
-    if !path.exists() {
+    if matches!(path.try_exists(), Ok(false)) {
         return ExtensionsSnapshot {
             path: display_path,
             available: false,
@@ -48,7 +52,22 @@ pub fn load_extensions_from_path(path: &Path) -> ExtensionsSnapshot {
             error: None,
         };
     }
-    let raw = match fs::read_to_string(path) {
+    use std::io::Read;
+    const LIMIT: u64 = 256 * 1024;
+    let read = || -> std::io::Result<String> {
+        if !fs::symlink_metadata(path)?.is_file() {
+            return Err(std::io::Error::other("Expected a regular manifest"));
+        }
+        let mut raw = String::new();
+        fs::File::open(path)?
+            .take(LIMIT + 1)
+            .read_to_string(&mut raw)?;
+        if raw.len() as u64 > LIMIT {
+            return Err(std::io::Error::other("Manifest too large"));
+        }
+        Ok(raw)
+    };
+    let raw = match read() {
         Ok(text) => text,
         Err(err) => {
             return ExtensionsSnapshot {
@@ -74,7 +93,14 @@ pub fn load_extensions_from_path(path: &Path) -> ExtensionsSnapshot {
     let items = parsed
         .items
         .into_iter()
-        .filter(|item| !item.id.trim().is_empty() && !item.title.trim().is_empty())
+        .filter_map(|value| serde_json::from_value::<LocalExtensionItem>(value).ok())
+        .map(|mut item| {
+            item.id = item.id.trim().into();
+            item
+        })
+        .filter(|item| {
+            item.id.len() <= 128 && !item.id.trim().is_empty() && !item.title.trim().is_empty()
+        })
         .filter(|item| seen.insert(item.id.clone()))
         .take(MAX_EXTENSIONS)
         .collect();
@@ -114,12 +140,23 @@ mod tests {
     }
 
     #[test]
+    fn invalid_or_oversized_manifest_reports_error() {
+        let path = std::env::temp_dir().join(format!("ext-invalid-{}", std::process::id()));
+        for bytes in [b"{".to_vec(), vec![b' '; 262145]] {
+            fs::write(&path, bytes).unwrap();
+            let result = load_extensions_from_path(&path);
+            assert!(!result.available && result.error.is_some() && result.items.is_empty());
+        }
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn manifest_deduplicates_and_caps_items() {
         let file = std::env::temp_dir().join("omni-island-test-ext-manifest.json");
         let payload = r#"{
             "items": [
                 {"id": "a", "title": "Build", "value": "OK"},
-                {"id": "a", "title": "Duplicate", "value": "NO"},
+                null, {"id": 1}, {"id": " a ", "title": "Duplicate", "value": "NO"},
                 {"id": "", "title": "Invalid", "value": "NO"},
                 {"id": "b", "title": "Deploy", "badge": "v0.7"}
             ]

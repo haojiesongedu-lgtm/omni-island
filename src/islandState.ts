@@ -46,10 +46,17 @@ export function tabTarget(key: string, index: number, count: number) {
   return null
 }
 
-export function freshAgent(agent: AgentUsage, now: number): AgentUsage {
+export function freshAgent(agent: AgentUsage, now: number, checkedAt = now): AgentUsage {
   const valid = (quota: AgentUsage['primaryQuota']) =>
     agent.quotaScope && quota && quota.expiresAtMs > now && (quota.resetAtMs == null || quota.resetAtMs > now)
       && quota.remainingPercent >= 0 && quota.remainingPercent <= 100 ? quota : null
+  const stale = new Date(checkedAt).toDateString() !== new Date(now).toDateString()
+  const last = agent.lastActiveMs
+  if (agent.status === 'active' && (last == null || last > now || now - last >= 900_000)) {
+    agent = { ...agent, status: last != null && last <= now ? 'idle' : 'unknown' }
+  }
+  if (stale) agent = { ...agent, todaySessions: null, todayFiles: null, sessionSource: null,
+    ...(agent.dailyTokens ? { totalTokens: null, tokenSource: null } : {}) }
   return { ...agent, primaryQuota: valid(agent.primaryQuota), secondaryQuota: valid(agent.secondaryQuota) }
 }
 

@@ -1,3 +1,4 @@
+import { Extensions } from './cards/Extensions'
 import { invoke } from '@tauri-apps/api/core'
 import { emit, listen } from '@tauri-apps/api/event'
 import { getCurrentWebview } from '@tauri-apps/api/webview'
@@ -121,6 +122,10 @@ const allCards = defineCards<CardsContext, IslandCardId>(
     title: '剪贴板',
     icon: 'clipboard',
     render: (context, active) => <ClipboardCard onSearch={context.onSearch} active={active} notify={context.notify} />,
+  },
+  {
+    id: 'extensions', title: '本地扩展', icon: 'extensions',
+    render: (_, active) => <Extensions active={active} />,
   },
   {
     id: 'agents',
@@ -835,7 +840,7 @@ export function App() {
     calendar: 'app.card.calendar',
     clipboard: 'app.card.clipboard',
     notifications: 'app.card.notifications', monitor: 'app.card.monitor',
-    agents: 'app.card.agents',
+    extensions: 'app.card.extensions', agents: 'app.card.agents',
   }
   const platformLabelKeys: Record<Mode, TranslationKey> = {
     mac_top: 'app.platform.macTop',

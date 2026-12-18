@@ -2,6 +2,7 @@ import type { AgentUsage, AgentSource } from '../native'
 import type { createTranslator } from '../i18n'
 
 export function fieldSource(source: AgentSource | null | undefined, t: ReturnType<typeof createTranslator>) {
+  if (source === 'both') return t('agents.origin.desktop') + ' + CLI'
   if (source === 'desktop') return t('agents.origin.desktop')
   if (source === 'cli') return 'CLI'
   if (source === 'cache') return t('desk.cache')

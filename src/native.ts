@@ -151,9 +151,12 @@ export interface AgentQuota {
   resetLabel: string | null
 }
 
-export type AgentSource = 'local' | 'desktop' | 'cli' | 'cache'
+export type AgentSource = 'local' | 'desktop' | 'cli' | 'cache' | 'both'
 
 export interface AgentUsage {
+  todayFiles?: number | null
+  fileAtMs?: number | null
+  fileSource?: AgentSource | null
   activitySource?: AgentSource | null
   sessionSource?: AgentSource | null
   tokenSource?: AgentSource | null

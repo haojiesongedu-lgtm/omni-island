@@ -1,3 +1,4 @@
+import { Extensions } from './cards/Extensions'
 import { useDnd } from './cards/NotificationsCard'
 import { invoke } from '@tauri-apps/api/core'
 import { emit, listen } from '@tauri-apps/api/event'
@@ -37,6 +38,7 @@ const cardIcons: Record<IslandCardId, IconName> = {
   calendar: 'calendar',
   clipboard: 'clipboard',
   notifications: 'bell', monitor: 'pulse',
+  extensions: 'extensions',
   agents: 'agents',
 }
 
@@ -47,7 +49,7 @@ const cardTitleKeys: Record<IslandCardId, TranslationKey> = {
   calendar: 'app.card.calendar',
   clipboard: 'settings.cards.clipboard.title',
   notifications: 'app.card.notifications', monitor: 'app.card.monitor',
-  agents: 'app.card.agents',
+  extensions: 'app.card.extensions', agents: 'app.card.agents',
 }
 
 const cardDescKeys: Record<IslandCardId, TranslationKey> = {
@@ -57,6 +59,7 @@ const cardDescKeys: Record<IslandCardId, TranslationKey> = {
   calendar: 'settings.cards.calendar.desc',
   clipboard: 'settings.cards.clipboard.desc',
   notifications: 'notice.desc', monitor: 'monitor.desc',
+  extensions: 'extensions.description',
   agents: 'settings.cards.agents.desc',
 }
 
@@ -310,6 +313,7 @@ export function SettingsWindow() {
           </div>
         </div>
 
+        <Extensions active manage />
         <div className="editor-list">
           {prefs.cardOrder.map((id, index) => {
             const enabled = prefs.enabledCards[id] !== false

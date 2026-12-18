@@ -26,6 +26,9 @@ pub struct AgentUsage {
     pub installed: bool,
     pub source_kind: String,
     pub status: String,
+    pub today_files: Option<u32>,
+    pub file_at_ms: Option<i64>,
+    pub file_source: Option<&'static str>,
     pub activity_source: Option<&'static str>,
     pub session_source: Option<&'static str>,
     pub token_source: Option<&'static str>,
@@ -564,43 +567,9 @@ fn latest_dir_activity(dir: &Path, now: i64) -> Option<i64> {
     best
 }
 
-// A conversation file is a local activity signal, never an account quota.
-fn conversations(dir: &Path, now: i64) -> Option<(u32, i64)> {
-    let today = Local.timestamp_millis_opt(now).single()?.date_naive();
-    let mut latest = None;
-    let mut count = 0u32;
-    for (index, entry) in fs::read_dir(dir).ok()?.enumerate() {
-        if index >= 10000 {
-            return None; // Never publish a truncated count.
-        }
-        let entry = entry.ok()?;
-        if entry.path().extension().is_none_or(|ext| ext != "pb") {
-            continue;
-        }
-        let meta = entry.metadata().ok()?;
-        if !meta.is_file() || meta.len() == 0 {
-            continue;
-        }
-        let ms = modified_ms(&meta)?;
-        if ms > now {
-            continue;
-        }
-        latest = latest.max(Some(ms));
-        if Local.timestamp_millis_opt(ms).single()?.date_naive() == today {
-            count += 1;
-        }
-    }
-    Some((count, latest?))
-}
-
-fn preferred_conversations(root: &Path, now: i64) -> Option<(u32, i64, &'static str)> {
-    [("antigravity", "desktop"), ("antigravity-cli", "cli")]
-        .into_iter()
-        .find_map(|(folder, source)| {
-            conversations(&root.join(folder).join("conversations"), now)
-                .map(|(count, at)| (count, at, source))
-        })
-}
+#[path = "agents_local.rs"]
+mod agents_local;
+use agents_local::local_usage;
 
 fn usage(
     id: &str,
@@ -634,6 +603,9 @@ fn usage(
         installed,
         source_kind: if installed { "cli" } else { "none" }.into(),
         status: status.into(),
+        today_files: None,
+        file_at_ms: None,
+        file_source: None,
         activity_source: last_active_ms.map(|_| if id == "codex" { "local" } else { "desktop" }),
         session_source: today_sessions.map(|_| "local"),
         token_source: total_tokens.map(|_| "local"),
@@ -652,7 +624,11 @@ fn usage(
 fn claude_stats(stats: &serde_json::Value, date: &str) -> (Option<u32>, Option<u64>) {
     let sessions = stats["dailyActivity"]
         .as_array()
-        .and_then(|days| days.iter().find(|day| day["date"].as_str() == Some(date)))
+        .and_then(|days| {
+            let mut matching = days.iter().filter(|day| day["date"].as_str() == Some(date));
+            let day = matching.next()?;
+            matching.next().is_none().then_some(day)
+        })
         .and_then(|day| day["sessionCount"].as_u64())
         .and_then(|count| u32::try_from(count).ok());
     let tokens = stats["modelUsage"]
@@ -677,27 +653,30 @@ fn daily_tokens(stats: &serde_json::Value, date: &str) -> Option<u64> {
     models.values().try_fold(0u64, |sum, n| sum.checked_add(n.as_u64()?))
 }
 
+// Support directories survive uninstall. Require an application or executable.
+fn app_present(home: Option<&Path>, names: &[&str]) -> bool {
+    names.iter().any(|name| {
+        if cfg!(target_os = "macos") {
+            let bundle = format!("{name}.app");
+            Path::new("/Applications").join(&bundle).is_dir()
+                || home.is_some_and(|h| h.join("Applications").join(bundle).is_dir())
+        } else if cfg!(windows) {
+            ["LOCALAPPDATA", "ProgramFiles"].iter().filter_map(std::env::var_os)
+                .any(|base| ["Programs", ""].iter().any(|dir| Path::new(&base).join(dir).join(name).join(format!("{name}.exe")).is_file()))
+        } else {
+            Path::new("/usr/share/applications").join(format!("{}.desktop", name.to_lowercase())).is_file()
+        }
+    })
+}
+
 fn scan_claude(home: Option<&Path>, now: i64) -> AgentUsage {
-    let has_desktop = desktop_installed(home, &["Claude.app"], &["Claude"], &["Claude"], &["Claude"]);
+    let has_desktop = app_present(home, &["Claude"]);
     let dir = home.map(|h| h.join(".claude"));
-    let has_cli = find_binary("claude")
-        || dir.as_ref().is_some_and(|path| {
-            path.join("projects").is_dir()
-                || path.join("sessions").is_dir()
-                || path.join("stats-cache.json").is_file()
-        });
-    let installed = has_desktop || has_cli;
-    let desktop = app_support_dir(home, "Claude").and_then(|d| latest_dir_activity(&d, now));
-    let mut files = Vec::new();
-    if let Some(dir) = &dir {
-        collect_recent_files(&dir.join("projects"), "jsonl", 2, &mut files);
-    }
-    let cli = files.iter().map(|(ms, _)| *ms).filter(|&ms| ms <= now).max();
-    let mut agent = usage("claude", "Claude", installed, None, None, desktop.or(cli), now);
-    agent.source_kind = resolve_source_kind(has_desktop, has_cli).into();
-    agent.activity_source = desktop.map(|_| "desktop").or(cli.map(|_| "cli"));
+    let mut agent = local_usage(home, "claude", "Claude", has_desktop, find_binary("claude"), now);
     let cache = dir.and_then(|dir| {
-        let file = File::open(dir.join("stats-cache.json")).ok()?;
+        let path = dir.join("stats-cache.json");
+        if !fs::symlink_metadata(&path).ok()?.is_file() { return None; }
+        let file = File::open(path).ok()?;
         let meta = file.metadata().ok()?;
         let at = modified_ms(&meta)?;
         if !meta.is_file() || meta.len() > 8_388_608 || at > now {
@@ -708,17 +687,20 @@ fn scan_claude(home: Option<&Path>, now: i64) -> AgentUsage {
     if let Some((at, stats)) = cache {
         let date = Local.timestamp_millis_opt(now).unwrap().format("%Y-%m-%d").to_string();
         let (sessions, lifetime) = claude_stats(&stats, &date);
-        let daily = daily_tokens(&stats, &date);
+        let current = Local.timestamp_millis_opt(at).single().is_some_and(|t| t.format("%Y-%m-%d").to_string() == date);
+        let daily = current.then(|| daily_tokens(&stats, &date)).flatten();
         agent.stats_at_ms = Some(at);
-        agent.today_sessions = sessions;
-        agent.session_source = sessions.map(|_| "cache");
+        if agent.today_sessions.is_none() && current {
+            agent.today_sessions = sessions;
+            agent.session_source = sessions.map(|_| "cache");
+        }
         agent.total_tokens = daily.or(lifetime);
         agent.daily_tokens = daily.is_some();
         agent.token_source = agent.total_tokens.map(|_| "cache");
         if let Some(tokens) = agent.total_tokens {
             let period = if agent.daily_tokens { "今日" } else { "缓存累计" };
             agent.summary = format!("{period} {}", format_tokens(tokens));
-        } else if let Some(count) = sessions {
+        } else if let Some(count) = agent.today_sessions {
             agent.summary = format!("今日 {count} 会话");
         }
     }
@@ -726,49 +708,13 @@ fn scan_claude(home: Option<&Path>, now: i64) -> AgentUsage {
 }
 
 fn scan_antigravity(home: Option<&Path>, now: i64) -> AgentUsage {
-    let has_desktop = desktop_installed(
-        home,
-        &["Antigravity.app", "Antigravity Context.app", "Gemini.app"],
-        &["Antigravity", "AntigravityContextMeter", "com.google.GeminiMacOS"],
-        &["Antigravity"],
-        &["Antigravity"],
-    );
-    let has_cli = find_binary("agy")
-        || find_binary("antigravity")
-        || find_binary("gemini")
-        || home.is_some_and(|h| h.join(".gemini").is_dir());
-    let installed = has_desktop || has_cli;
-    let sample = home.and_then(|h| preferred_conversations(&h.join(".gemini"), now));
-    let desktop = app_support_dir(home, "Antigravity").and_then(|d| latest_dir_activity(&d, now));
-    let activity = match sample {
-        Some((_, at, "desktop")) => desktop.max(Some(at)),
-        _ => desktop.or(sample.map(|s| s.1)),
-    };
-    let mut agent = usage("gemini", "Antigravity", installed, sample.map(|s| s.0), None, activity, now);
-    agent.activity_source = desktop.map(|_| "desktop").or(sample.map(|s| s.2));
-    agent.session_source = sample.map(|s| s.2);
-    agent.stats_at_ms = sample.map(|s| s.1);
-    agent.source_kind = resolve_source_kind(has_desktop, has_cli).into();
-    agent
+    let has_desktop = app_present(home, &["Antigravity"]);
+    local_usage(home, "gemini", "Antigravity", has_desktop, find_binary("agy") || find_binary("antigravity"), now)
 }
 
 fn scan_qoder(home: Option<&Path>, now: i64) -> AgentUsage {
-    let has_desktop = desktop_installed(
-        home,
-        &["Qoder CN.app", "Qoder.app"],
-        &["com.qodercn.app.stable", "Qoder"],
-        &["Qoder"],
-        &["Qoder"],
-    );
-    let has_cli = find_binary("qodercli") || find_binary("qoder") || home.is_some_and(|h| h.join(".qoder").is_dir());
-    let installed = has_desktop || has_cli;
-    let last_active_ms = ["com.qodercn.app.stable", "Qoder"]
-        .into_iter()
-        .filter_map(|name| latest_dir_activity(&app_support_dir(home, name)?, now))
-        .max();
-    let mut agent = usage("qoder", "Qoder", installed, None, None, last_active_ms, now);
-    agent.source_kind = resolve_source_kind(has_desktop, has_cli).into();
-    agent
+    let has_desktop = app_present(home, &["Qoder", "Qoder CN"]);
+    local_usage(home, "qoder", "Qoder", has_desktop, find_binary("qodercli") || find_binary("qoder"), now)
 }
 
 fn scan_cursor(home: Option<&Path>, now: i64) -> AgentUsage {
@@ -1055,22 +1001,6 @@ mod tests {
             assert_eq!(daily_tokens(&stats, "today"), expected);
             assert_eq!(daily_tokens(&stats, "yesterday"), None);
         }
-    }
-
-    #[test]
-    fn conversations_prefer_desktop_without_adding_cli() {
-        let root = std::env::temp_dir().join(format!("island-pb-{}", std::process::id()));
-        fs::create_dir(&root).unwrap();
-        for (folder, expected) in [("antigravity-cli", "cli"), ("antigravity", "desktop")] {
-            let dir = root.join(folder).join("conversations");
-            fs::create_dir_all(&dir).unwrap();
-            fs::write(dir.join("noise.txt"), "x").unwrap();
-            assert!(conversations(&dir, Utc::now().timestamp_millis()).is_none());
-            fs::write(dir.join("sample.pb"), "x").unwrap();
-            let (count, _, source) = preferred_conversations(&root, Utc::now().timestamp_millis()).unwrap();
-            assert_eq!((count, source), (1, expected));
-        }
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

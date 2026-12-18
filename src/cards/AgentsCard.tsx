@@ -15,11 +15,17 @@ export function useAgentsUsage(active: boolean) {
 
   const revision = useRef(0)
   useEffect(() => {
-    const expiry = Math.min(...(data?.agents.flatMap(a => [a.primaryQuota, a.secondaryQuota]
-      .flatMap(q => q ? [q.expiresAtMs] : [])) ?? []))
+    if (!data) return
+    const midnight = new Date(data.checkedAt)
+    midnight.setHours(24, 0, 0, 0)
+    const expiry = Math.min(...data.agents.flatMap(a => [
+      ...[a.primaryQuota, a.secondaryQuota].flatMap(q => q ? [q.expiresAtMs, q.resetAtMs ?? Infinity] : []),
+      ...(a.status === 'active' && a.lastActiveMs != null ? [a.lastActiveMs + 900_000] : []),
+      ...(a.todaySessions != null || a.todayFiles != null || (a.dailyTokens && a.totalTokens != null) ? [midnight.getTime()] : []),
+    ]))
     if (!Number.isFinite(expiry)) return
     const timer = window.setTimeout(() => setData(current => current && ({
-      ...current, agents: current.agents.map(a => freshAgent(a, Date.now())),
+      ...current, agents: current.agents.map(a => freshAgent(a, Date.now(), current.checkedAt)),
     })), Math.max(0, expiry - Date.now()))
     return () => window.clearTimeout(timer)
   }, [data])
@@ -30,11 +36,9 @@ export function useAgentsUsage(active: boolean) {
     setLoading(true)
     try {
       const res = await invoke<AgentsUsageSnapshot>('agents_usage_snapshot')
-      if (request === revision.current) setData({ ...res, agents: res.agents.map(a => freshAgent(a, Date.now())) })
+      if (request === revision.current) setData({ ...res, agents: res.agents.map(a => freshAgent(a, Date.now(), res.checkedAt)) })
     } catch {
-      if (request === revision.current) setData(old => old && ({
-        ...old, agents: old.agents.map(a => ({ ...a, primaryQuota: null, secondaryQuota: null })),
-      }))
+      if (request === revision.current) setData(null)
     } finally {
       if (request === revision.current) setLoading(false)
     }
@@ -123,13 +127,15 @@ export function AgentsCard({ usage, id, onOpen }: { usage: ReturnType<typeof use
         </div>
       </div>)}
       {!detail.primaryQuota && !detail.secondaryQuota && <span>{t('agents.quota.unknown')}</span>}
-      <div className="reading-line"><span>{t(detail.id === 'gemini' ? 'desk.files' : 'desk.sessions')} · {fieldSource(detail.sessionSource, t)}</span><b>{detail.todaySessions?.toLocaleString(locale) ?? '—'}</b></div>
+      <div className="reading-line"><span>{t('desk.sessions')} · {fieldSource(detail.sessionSource, t)}</span><b>{detail.todaySessions?.toLocaleString(locale) ?? '—'}</b></div>
       <div className="reading-line"><span>{t(tokenLabel(detail))} · {fieldSource(detail.tokenSource, t)}</span>
         <b>{detail.totalTokens?.toLocaleString(locale) ?? '—'}</b></div>
     </div>
     <div className="agent-facts">
       <strong>{t('desk.checked')} · {stamp(data?.checkedAt)}</strong>
       <span>{t('desk.signal')} · {fieldSource(detail.activitySource, t)} · {stamp(detail.lastActiveMs)}</span>
+      {detail.fileAtMs != null && <span>{t('desk.fileSignal')} · {fieldSource(detail.fileSource, t)} · {stamp(detail.fileAtMs)}
+        {detail.todayFiles != null && <> · {t('desk.files')} {detail.todayFiles}</>}</span>}
       <span>{t('desk.sample')} · {stamp(detail.statsAtMs)}</span>
       {detail.id !== 'gemini' && <span>{t(detail.id === 'codex' ? 'desk.codexSource' : detail.id === 'claude' ? 'desk.claudeSource' : 'desk.otherSource')}</span>}
     </div>
@@ -170,13 +176,13 @@ export function AgentsCard({ usage, id, onOpen }: { usage: ReturnType<typeof use
                   </div>
                 </div>
               }) : <div className="agent-col-empty">
-                {agent.installed ? t('agents.quota.unknown') : t('agents.status.notInstalled')}
+                {agent.installed || agent.fileAtMs != null || agent.statsAtMs != null ? t('agents.quota.unknown') : t('agents.status.notInstalled')}
               </div>}
             </div>
 
             <div className="agent-col-foot">
               <div className="agent-foot-row">
-                <span>{t('agents.col.sessions')}</span>
+                <span>{t('agents.col.sessions')} {agent.sessionSource && fieldSource(agent.sessionSource, t)}</span>
                 <strong>{agent.todaySessions ?? '—'} ›</strong>
               </div>
               <div className="agent-foot-row">
@@ -198,7 +204,7 @@ export function AgentsCompanion({ usage, onOpen }: {
   const agents = usage.data?.agents ?? []
   const codex = agents.find(a => a.id === 'codex')
   const activeCount = agents.filter(a => a.status === 'active').length
-  const installedCount = agents.filter(a => a.installed).length
+  const installedCount = agents.filter(a => a.installed || a.status === 'active').length
 
   return <button className="companion-card" onClick={onOpen} aria-label={t('agents.companion.open')}>
     <div className="companion-head">
