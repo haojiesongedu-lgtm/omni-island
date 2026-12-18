@@ -146,7 +146,8 @@ fn player<'a>(bus: &Connection, id: &'a str) -> zbus::Result<Proxy<'a>> {
 }
 
 fn session(bus: &Connection, id: &str) -> zbus::Result<Option<Session>> {
-    let proxy = player(bus, id)?;
+    let owner = DBusProxy::new(bus)?.get_name_owner(id.try_into()?).map_err(zbus::Error::from)?;
+    let proxy = player(bus, owner.as_str())?;
     let status = proxy.get_property::<String>("PlaybackStatus")?;
     let metadata = proxy.get_property::<HashMap<String, OwnedValue>>("Metadata")?;
     let title = metadata
@@ -162,13 +163,16 @@ fn session(bus: &Connection, id: &str) -> zbus::Result<Option<Session>> {
         .and_then(|value| Vec::<String>::try_from(value).ok())
         .unwrap_or_default()
         .join(" · ");
-    let source = Proxy::new(bus, id, PATH, "org.mpris.MediaPlayer2")
+    let source = Proxy::new(bus, owner.as_str(), PATH, "org.mpris.MediaPlayer2")
         .and_then(|proxy| proxy.get_property::<String>("Identity"))
         .unwrap_or_else(|_| id.trim_start_matches(PREFIX).into());
     let playing = status == "Playing";
     let can_control = proxy.get_property("CanControl").unwrap_or(false);
     Ok(Some(Session {
         id: id.into(),
+        instance: Some(owner.to_string()),
+        track_id: metadata.get("mpris:trackid")
+            .and_then(|v| <&zbus::zvariant::ObjectPath>::try_from(v).ok()).map(ToString::to_string),
         title: title.into(),
         artist,
         source,
@@ -204,28 +208,26 @@ fn connect() -> Result<Connection, String> {
         .map_err(|_| "MPRIS 会话总线不可用".into())
 }
 
-pub fn media_snapshot() -> Result<Option<Session>, String> {
+pub fn media_snapshot(_: bool) -> Result<Vec<Session>, String> {
     let bus = connect()?;
     let mut names = DBusProxy::new(&bus)
         .and_then(|proxy| Ok(proxy.list_names()?))
         .map_err(|_| "无法查询 MPRIS 播放器".to_string())?;
     names.sort_by(|left, right| left.as_str().cmp(right.as_str()));
-    let mut paused = None;
+    let mut sessions = Vec::new();
     for name in names
         .iter()
         .filter(|name| name.as_str().starts_with(PREFIX))
     {
         if let Ok(Some(session)) = session(&bus, name.as_str()) {
-            if session.playing {
-                return Ok(Some(session));
-            }
-            paused.get_or_insert(session);
+            sessions.push(session);
         }
     }
-    Ok(paused)
+    Ok(sessions)
 }
 
-pub fn media_control(id: &str, action: Control) -> Result<(), String> {
+pub fn media_control(expected: &Session, action: Control) -> Result<(), String> {
+    let id = expected.id.as_str();
     if !id.starts_with(PREFIX) {
         return Err("无效的 MPRIS 播放器".into());
     }
@@ -233,23 +235,28 @@ pub fn media_control(id: &str, action: Control) -> Result<(), String> {
     let Some(session) = session(&bus, id).map_err(|_| "播放器已关闭")? else {
         return Err("播放器已停止".into());
     };
+    if !session.matches(expected) || session.playing != expected.playing { return Err("track-changed".into()); }
     let method = match action {
         Control::Previous if session.previous => "Previous",
         Control::Toggle if session.toggle => "PlayPause",
         Control::Next if session.next => "Next",
         _ => return Err("播放器不支持此操作".into()),
     };
-    player(&bus, id)
+    player(&bus, session.instance.as_deref().ok_or("track-changed")?)
         .and_then(|proxy| proxy.call::<_, _, ()>(method, &()))
         .map_err(|_| "播放器未执行该操作".into())
 }
 
-pub fn media_seek(id: &str, seconds: f64) -> Result<(), String> {
+pub fn media_seek(expected: &Session, seconds: f64) -> Result<(), String> {
+    let id = expected.id.as_str();
     if !id.starts_with(PREFIX) {
         return Err("无效的 MPRIS 播放器".into());
     }
     let bus = connect()?;
-    let proxy = player(&bus, id).map_err(|_| "播放器已关闭")?;
+    if !session(&bus,id).ok().flatten().is_some_and(|s| s.matches(expected) && s.seek) {
+        return Err("track-changed".into());
+    }
+    let proxy = player(&bus, expected.instance.as_deref().ok_or("track-changed")?).map_err(|_| "播放器已关闭")?;
     let metadata = proxy
         .get_property::<HashMap<String, OwnedValue>>("Metadata")
         .map_err(|_| "无曲目")?;
@@ -257,6 +264,7 @@ pub fn media_seek(id: &str, seconds: f64) -> Result<(), String> {
         .get("mpris:trackid")
         .and_then(|v| <&zbus::zvariant::ObjectPath>::try_from(v).ok())
         .ok_or("无曲目")?;
+    if expected.track_id.as_deref() != Some(track.as_str()) { return Err("track-changed".into()); }
     proxy
         .call::<_, _, ()>("SetPosition", &(track, (seconds * 1_000_000.) as i64))
         .map_err(|_| "播放器无法跳转".into())

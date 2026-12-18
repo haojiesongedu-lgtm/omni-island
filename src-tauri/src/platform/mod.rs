@@ -26,6 +26,8 @@ use macos as desktop;
 #[cfg(target_os = "windows")]
 use windows as desktop;
 
+#[cfg(target_os = "macos")]
+pub use desktop::music_allowed;
 pub use desktop::{media_artwork, media_control, media_seek, media_snapshot};
 #[cfg(target_os = "macos")]
 pub use desktop::{notch_width, observe_mouse_motion, pointer};

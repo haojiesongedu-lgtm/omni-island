@@ -6,6 +6,8 @@ export type Mode = 'mac_top' | 'win32' | 'x11' | 'layer_shell' | 'floating_windo
 export type MediaAction = 'previous' | 'toggle' | 'next'
 
 export interface MediaSession {
+  trackId?: string | null
+  instance?: string | null
   id: string
   title: string
   artist: string

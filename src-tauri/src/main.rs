@@ -3,6 +3,7 @@
 mod agents;
 mod calendar;
 mod clipboard;
+mod devices;
 mod transfer;
 mod interaction;
 mod media;
@@ -425,6 +426,7 @@ fn main() {
             interaction::configure_shortcut,
             monitor::monitor_sample,
             media::media_snapshot,
+            devices::device_snapshot,
             media::media_control,
             media::media_seek,
             media::media_artwork,

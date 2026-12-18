@@ -11,6 +11,7 @@ import type { LocaleMode, TranslationKey } from './i18n'
 import { createTranslator, resolveLocale } from './i18n'
 import { I18nProvider } from './locale'
 import {
+  activities,
   DISMISSED_UPDATE_KEY,
   moveCardOrder,
   parsePreferences,
@@ -357,12 +358,36 @@ export function SettingsWindow() {
               <strong>{t('settings.pages.compact.title')}</strong>
               <p>{t('settings.pages.compact.desc')}</p>
             </div>
-            <select value={prefs.compactDisplay} onChange={e => commitPrefs({ ...prefs, compactDisplay: e.target.value as CompactDisplayId })}>
+            <select disabled={!!prefs.activityOrder.length} value={prefs.compactDisplay} onChange={e => commitPrefs({ ...prefs, compactDisplay: e.target.value as CompactDisplayId })}>
               <option value="media">{t('settings.pages.compact.media')}</option>
               <option value="weather">{t('settings.pages.compact.weather')}</option>
               <option value="agents">{t('settings.pages.compact.agents')}</option>
             </select>
           </div>
+          <label className="field-row">
+            <div><strong>{t('layout.order')}</strong><p>{t('layout.orderHint')}</p></div>
+            <input type="checkbox" checked={!!prefs.activityOrder.length}
+              onChange={e => commitPrefs({ ...prefs, activityOrder: e.target.checked ? [...activities] : [] })} />
+          </label>
+          {prefs.activityOrder.map((item, index) => <label className="field-row" key={index}>
+            <strong>{index + 1}</strong>
+            <select value={item} onChange={e => {
+              const order = [...prefs.activityOrder]
+              const target = order.findIndex(v => v === e.target.value)
+              if (target < 0) return
+              order[index] = order[target]!
+              order[target] = item
+              commitPrefs({ ...prefs, activityOrder: order })
+            }}>
+              {activities.map(key => <option key={key} value={key}>{t(`layout.${key}`)}</option>)}
+            </select>
+          </label>)}
+          <label className="field-row">
+            <strong>{t('layout.side')}</strong>
+            <select value={prefs.sidePlayer} onChange={e => commitPrefs({ ...prefs, sidePlayer: e.target.value as Preferences['sidePlayer'] })}>
+              {(['left', 'right', 'none'] as const).map(key => <option key={key} value={key}>{t(`layout.${key}`)}</option>)}
+            </select>
+          </label>
         </div>
       </section>}
 
@@ -419,6 +444,12 @@ export function SettingsWindow() {
             <input type="checkbox" checked={prefs.dualActivity}
               onChange={e => commitPrefs({ ...prefs, dualActivity: e.target.checked })} />
           </label>
+          {(['compactLyrics', 'reduceMotion', 'deviceHud'] as const).map(key => <label className="field-row" key={key}>
+            <div><strong>{t(`layout.${key}`)}</strong>
+              {key !== 'compactLyrics' && <p>{t(key === 'deviceHud' ? 'layout.deviceHint' : 'layout.wave')}</p>}
+            </div>
+            <input type="checkbox" checked={prefs[key]} onChange={e => commitPrefs({ ...prefs, [key]: e.target.checked })} />
+          </label>)}
           <label className="field-row">
             <div><strong>{t('notice.dnd')}</strong><p>{t('desk.dndHint')}</p></div>
             <input type="checkbox" checked={dnd} onChange={e => setDnd(e.target.checked)} />

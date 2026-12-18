@@ -38,7 +38,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["block2
 
 [target.'cfg(target_os = "windows")'.dependencies]
 tauri-plugin-single-instance = "2"
-windows = { version = "0.62", features = ["Media_Control", "Foundation", "Storage_Streams", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_System_WinRT", "Win32_Media_Audio_Endpoints", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_Ole", "Win32_System_Wmi", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_Shell_Common", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Input_Ime", "Win32_System_DataExchange", "Win32_System_Threading", "Win32_Security"] }
+windows = { version = "0.62", features = ["Media_Control", "Foundation", "Storage_Streams", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_System_WinRT", "Win32_Media_Audio_Endpoints", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_Ole", "Win32_System_Wmi", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_Shell_Common", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Input_Ime", "Win32_System_DataExchange", "Win32_System_Threading", "Win32_Security", "Win32_System_Power", "Win32_Devices_Bluetooth"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"

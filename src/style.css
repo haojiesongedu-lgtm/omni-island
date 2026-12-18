@@ -673,3 +673,16 @@ body.settings-body { background: var(--settings-bg); color: var(--text); }
 .compact-view[data-activity=agent] .compact-metric {
   display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+
+.player-select { max-width: 100%; font-size: 11px; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 3px 6px; }
+.split-stage[data-player="right"] { grid-template-columns: minmax(0, 1fr) 40%; }
+.split-stage[data-player="right"] .side-player { order: 1; }
+.eq { align-items: center; }
+.eq i { animation-name: play-wave; transform-origin: center; }
+.eq i:nth-child(2n) { animation-duration: .68s; }
+.eq i:nth-child(3n) { animation-duration: .52s; }
+.eq i:nth-child(5) { height: 8px; animation-delay: -.35s; }
+.eq i:nth-child(6) { height: 5px; animation-delay: -.18s; }
+@keyframes play-wave { 0% { transform: scaleY(.35); } 45% { transform: scaleY(1); } 76% { transform: scaleY(.55); } 100% { transform: scaleY(.83); } }
+[data-static-wave=true] .eq i, .eq.paused i { animation: none; }
+@media (prefers-reduced-motion: reduce) { .eq i { animation: none; } }

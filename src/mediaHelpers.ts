@@ -26,10 +26,10 @@ export interface AudioDevicesSnapshot {
 }
 
 export function sessionTrackKey(
-  session: { id: string; title: string; artist: string } | null | undefined,
+  session: { id: string; title: string; artist: string; trackId?: string | null; instance?: string | null; duration?: number | null } | null | undefined,
 ): string | null {
   if (!session) return null
-  return `${session.id}\u0000${session.title}\u0000${session.artist}`
+  return JSON.stringify([session.id, session.instance, session.trackId, session.title, session.artist, session.duration])
 }
 
 export function clampSeekSeconds(seconds: number, duration: number | null | undefined): number | null {
@@ -67,4 +67,15 @@ export function findActiveLyricIndex(
     }
   }
   return active
+}
+
+
+export function choosePlayer<T extends { id: string; playing: boolean }>(players: T[], preferred: string) {
+  if (preferred) return players.find(p => p.id === preferred) ?? null
+  return players.find(p => p.playing) ?? players[0] ?? null
+}
+
+export function syncedLine(data: LyricsSnapshot | null, seconds: number | null) {
+  if (!data?.available || !data.synced) return ''
+  return data.lines[findActiveLyricIndex(data.lines, seconds)]?.text.trim() ?? ''
 }

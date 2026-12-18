@@ -29,7 +29,20 @@ export const CARD_CATALOG: Record<IslandCardId, CardMeta> = {
   agents: { id: 'agents', title: 'Agent 用量', description: '查看本机 Codex / Claude / Gemini / Qoder 会话与额度' },
 }
 
+export const activities = ['media', 'quota', 'alert', 'agent', 'load', 'weather'] as const
+export type Activity = typeof activities[number]
+export function priorityOrder(input: unknown): Activity[] {
+  if (!Array.isArray(input)) return []
+  const valid = input.filter((x): x is Activity => activities.includes(x))
+  return valid.length ? [...new Set([...valid, ...activities])] : []
+}
+
 export interface Preferences {
+  activityOrder: Activity[]
+  sidePlayer: 'left' | 'right' | 'none'
+  compactLyrics: boolean
+  deviceHud: boolean
+  reduceMotion: boolean
   theme: ThemeMode
   locale: LocaleMode
   trigger: 'hover' | 'click'
@@ -51,6 +64,11 @@ export interface Preferences {
 }
 
 export const initialPreferences: Preferences = {
+  activityOrder: [],
+  sidePlayer: 'left',
+  compactLyrics: false,
+  deviceHud: false,
+  reduceMotion: false,
   theme: 'system',
   locale: 'system',
   trigger: 'hover',
@@ -126,6 +144,11 @@ export function parsePreferences(raw: string | null): Preferences {
     return {
       theme,
       locale,
+      activityOrder: priorityOrder(value.activityOrder),
+      sidePlayer: value.sidePlayer === 'none' || value.sidePlayer === 'right' ? value.sidePlayer : 'left',
+      compactLyrics: value.compactLyrics === true,
+      deviceHud: value.deviceHud === true,
+      reduceMotion: value.reduceMotion === true,
       trigger: value.trigger === 'click' ? 'click' : 'hover',
       shortcut: value.shortcut === 'alt_space' || value.shortcut === 'off' ? value.shortcut : 'shift_space',
       passthrough: value.shortcut !== 'off' && value.passthrough === true,

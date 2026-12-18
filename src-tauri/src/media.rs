@@ -1,9 +1,11 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Session {
     pub id: String,
+    pub track_id: Option<String>,
+    pub instance: Option<String>,
     pub title: String,
     pub artist: String,
     pub source: String,
@@ -24,26 +26,34 @@ pub enum Control {
     Next,
 }
 
+impl Session {
+    pub fn matches(&self, expected: &Self) -> bool {
+        self.id == expected.id && self.instance == expected.instance && self.track_id == expected.track_id &&
+            self.title == expected.title && self.artist == expected.artist &&
+            self.duration == expected.duration && self.source == expected.source
+    }
+}
+
 #[tauri::command]
-pub async fn media_snapshot() -> Result<Option<Session>, String> {
-    tauri::async_runtime::spawn_blocking(crate::platform::media_snapshot)
+pub async fn media_snapshot(interactive: Option<bool>) -> Result<Vec<Session>, String> {
+    tauri::async_runtime::spawn_blocking(move || crate::platform::media_snapshot(interactive.unwrap_or(false)))
         .await
         .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-pub async fn media_control(id: String, action: Control) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || crate::platform::media_control(&id, action))
+pub async fn media_control(expected: Session, action: Control) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || crate::platform::media_control(&expected, action))
         .await
         .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-pub async fn media_seek(id: String, seconds: f64) -> Result<(), String> {
+pub async fn media_seek(expected: Session, seconds: f64) -> Result<(), String> {
     if !seconds.is_finite() || !(0.0..=i32::MAX as f64).contains(&seconds) {
         return Err("Invalid playback position".into());
     }
-    tauri::async_runtime::spawn_blocking(move || crate::platform::media_seek(&id, seconds))
+    tauri::async_runtime::spawn_blocking(move || crate::platform::media_seek(&expected, seconds))
         .await
         .map_err(|error| error.to_string())?
 }
@@ -286,13 +296,13 @@ fn default_lyrics_dirs() -> Vec<std::path::PathBuf> {
 
 #[cfg(target_os = "macos")]
 fn query_apple_music_lyrics(source: &str) -> Option<String> {
-    if !source.to_lowercase().contains("music") {
+    if source != "Apple Music" || !crate::platform::music_allowed() {
         return None;
     }
     let out = std::process::Command::new("/usr/bin/osascript")
         .args([
             "-e",
-            "tell application \"Music\" to if player state is playing or player state is paused then get lyrics of current track",
+            "if application id \"com.apple.Music\" is not running then return \"\"\ntell application \"Music\" to if player state is playing or player state is paused then get lyrics of current track",
         ])
         .output()
         .ok()?;
@@ -627,6 +637,29 @@ mod tests {
         assert_eq!(lines[1].text, "Chorus");
         assert_eq!(lines[1].time_ms, Some(10500));
         assert_eq!(lines[2].time_ms, Some(30750));
+    }
+
+    #[test]
+    fn controls_require_matching_player_and_track_but_allow_progress() {
+        let expected = Session {
+            id: "one".into(), instance: Some("instance".into()), track_id: Some("first".into()), title: "Sample".into(),
+            artist: "Artist".into(), source: "Demo".into(), seconds: Some(3.0),
+            duration: Some(120.0), playing: true, seek: true, previous: true, next: true, toggle: true,
+        };
+        let mut live = expected.clone();
+        live.seconds = Some(4.0);
+        assert!(live.matches(&expected));
+        live.track_id = Some("second".into());
+        assert!(!live.matches(&expected));
+        live = expected.clone();
+        live.id = "other".into();
+        assert!(!live.matches(&expected));
+        live = expected.clone();
+        live.instance = Some("restarted".into());
+        assert!(!live.matches(&expected));
+        live = expected.clone();
+        live.title = "Changed".into();
+        assert!(!live.matches(&expected));
     }
 
     #[test]

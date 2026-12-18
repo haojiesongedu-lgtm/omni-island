@@ -49,7 +49,7 @@ function install(mockIPC, mockWindows, { mode, theme, settings }) {
         }
       }
       if (cmd === 'media_snapshot')
-        return {
+        return [{
           id: 'test',
           title: 'Night Ferry',
           artist: 'Riverside',
@@ -61,7 +61,7 @@ function install(mockIPC, mockWindows, { mode, theme, settings }) {
           previous: true,
           toggle: true,
           next: true,
-        }
+        }]
       if (cmd === 'media_artwork') {
         const c = document.createElement('canvas')
         c.width = c.height = 180

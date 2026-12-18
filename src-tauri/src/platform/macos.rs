@@ -153,7 +153,6 @@ struct Player {
     id: &'static str,
     name: &'static str,
     duration: &'static str,
-    toggle: &'static str,
 }
 
 const PLAYERS: [Player; 2] = [
@@ -161,13 +160,11 @@ const PLAYERS: [Player; 2] = [
         id: "com.apple.Music",
         name: "Apple Music",
         duration: "duration of current track",
-        toggle: "playpause",
     },
     Player {
         id: "com.spotify.client",
         name: "Spotify",
         duration: "(duration of current track) / 1000",
-        toggle: "playpause",
     },
 ];
 
@@ -189,24 +186,30 @@ fn script(code: &str) -> Result<String, String> {
         .into())
 }
 
-fn running(id: &str) -> bool {
-    !NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(id))
-        .is_empty()
+fn instance(id: &str, interactive: bool) -> Option<String> {
+    extern "C" { fn oi_media_allowed(pid: i32) -> bool; }
+    let apps = NSRunningApplication::runningApplicationsWithBundleIdentifier(&NSString::from_str(id));
+    if apps.len() != 1 { return None; }
+    let pid = apps.firstObject()?.processIdentifier();
+    (interactive || unsafe { oi_media_allowed(pid) }).then(|| pid.to_string())
 }
 
-fn query(player: &Player) -> Result<Option<Session>, String> {
+pub fn music_allowed() -> bool {
+    instance("com.apple.Music", false).is_some()
+}
+
+fn query(player: &Player, interactive: bool) -> Result<Option<Session>, String> {
     let id = player.id;
-    if !running(id) {
-        return Ok(None);
-    }
+    let Some(pid) = instance(id, interactive) else { return Ok(None) };
     let duration = player.duration;
+    let identity = if id == "com.apple.Music" { "persistent ID" } else { "id" };
     let response = script(&format!(
         r#"with timeout of 4 seconds
             if application id "{id}" is not running then return ""
             tell application id "{id}"
                 if player state is stopped then return ""
                 set delim to ASCII character 31
-                return (name of current track as text) & delim & (artist of current track as text) & delim & (player state as text) & delim & (player position as text) & delim & ({duration} as text)
+                return (name of current track as text) & delim & (artist of current track as text) & delim & (player state as text) & delim & (player position as text) & delim & ({duration} as text) & delim & ({identity} of current track as text)
             end tell
         end timeout"#
     ))?;
@@ -214,11 +217,13 @@ fn query(player: &Player) -> Result<Option<Session>, String> {
         return Ok(None);
     }
     let fields: Vec<_> = response.split('\x1f').collect();
-    let [title, artist, state, position, duration] = fields.as_slice() else {
+    let [title, artist, state, position, duration, track] = fields.as_slice() else {
         return Err("无法解析播放器状态".into());
     };
     Ok(Some(Session {
         id: id.into(),
+        track_id: Some((*track).into()),
+        instance: Some(pid),
         title: (*title).into(),
         artist: (*artist).into(),
         source: player.name.into(),
@@ -232,68 +237,50 @@ fn query(player: &Player) -> Result<Option<Session>, String> {
     }))
 }
 
-pub fn media_snapshot() -> Result<Option<Session>, String> {
-    let mut paused = None;
+pub fn media_snapshot(interactive: bool) -> Result<Vec<Session>, String> {
+    let mut sessions = Vec::new();
     let mut error = None;
     for player in &PLAYERS {
-        match query(player) {
-            Ok(Some(session)) if session.playing => return Ok(Some(session)),
-            Ok(Some(session)) => {
-                paused.get_or_insert(session);
-            }
-            Ok(None) => {}
-            Err(message) => {
-                error.get_or_insert(message);
-            }
+        match query(player, interactive) {
+            Ok(Some(session)) => sessions.push(session),
+            Err(message) => error = Some(message),
+            _ => {}
         }
     }
-    match (paused, error) {
-        (None, Some(message)) => Err(message),
-        (session, _) => Ok(session),
+    if sessions.is_empty() {
+        if let Some(e) = error { return Err(e); }
     }
+    Ok(sessions)
 }
 
-pub fn media_control(id: &str, action: Control) -> Result<(), String> {
-    let player = PLAYERS
-        .iter()
-        .find(|player| player.id == id)
-        .ok_or("播放器已切换")?;
-    if !running(id) {
-        return Err("播放器已关闭".into());
-    }
-    let verb = match action {
+fn guarded(expected: &Session, verb: &str) -> Result<(), String> {
+    let player = PLAYERS.iter().find(|p| p.id == expected.id).ok_or("track-changed")?;
+    let id = player.id;
+    let identity = if id == "com.apple.Music" { "persistent ID" } else { "id" };
+    let current = query(player, false)?.ok_or("track-changed")?;
+    if !current.matches(expected) || current.playing != expected.playing { return Err("track-changed".into()); }
+    let track = current.track_id.filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b":_-".contains(&b))).ok_or("track-changed")?;
+    let response = script(&format!(r#"with timeout of 4 seconds
+        if application id "{id}" is not running then return "gone"
+        tell application id "{id}"
+            if ({identity} of current track as text) is not "{track}" then return "gone"
+            {verb}
+            return "ok"
+        end tell
+    end timeout"#))?;
+    if response == "ok" { Ok(()) } else { Err("track-changed".into()) }
+}
+
+pub fn media_control(expected: &Session, action: Control) -> Result<(), String> {
+    guarded(expected, match action {
         Control::Previous => "previous track",
-        Control::Toggle => player.toggle,
+        Control::Toggle => "playpause",
         Control::Next => "next track",
-    };
-    let response = script(&format!(
-        r#"with timeout of 4 seconds
-            if application id "{id}" is not running then return "gone"
-            tell application id "{id}" to {verb}
-        end timeout"#
-    ))?;
-    if response == "gone" {
-        return Err("播放器已关闭".into());
-    }
-    Ok(())
+    })
 }
 
-pub fn media_seek(id: &str, seconds: f64) -> Result<(), String> {
-    let player = PLAYERS.iter().find(|p| p.id == id).ok_or("播放器已切换")?;
-    if !running(player.id) {
-        return Err("播放器已关闭".into());
-    }
-    script(&format!(
-        r#"with timeout of 4 seconds
-        if application id "{}" is running then
-            tell application id "{}" to set player position to {}
-        end if
-    end timeout"#,
-        player.id,
-        player.id,
-        seconds.round() as i32
-    ))
-    .map(|_| ())
+pub fn media_seek(expected: &Session, seconds: f64) -> Result<(), String> {
+    guarded(expected, &format!("set player position to {}", seconds.round() as i32))
 }
 
 pub fn media_artwork(id: &str) -> Option<Vec<u8>> {
@@ -301,7 +288,7 @@ pub fn media_artwork(id: &str) -> Option<Vec<u8>> {
     use std::process::Stdio;
 
     // Music exposes local artwork bytes. Spotify only exposes an artwork URL.
-    if id != "com.apple.Music" || !running(id) {
+    if id != "com.apple.Music" || !music_allowed() {
         return None;
     }
     let code = r#"with timeout of 4 seconds

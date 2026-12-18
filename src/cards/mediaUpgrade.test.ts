@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   canCommitScrub,
+  choosePlayer,
+  syncedLine,
   clampSeekSeconds,
   findActiveLyricIndex,
   sessionTrackKey,
@@ -42,4 +44,25 @@ describe('media seek guard, preview clamping, and synced lyrics', () => {
     expect(findActiveLyricIndex(lines, 40)).toBe(2)
     expect(findActiveLyricIndex([{ timeMs: null, text: 'Unsynced' }], 10)).toBe(-1)
   })
+})
+
+it('keeps a selected paused player and never redirects missing targets', () => {
+  const a = { id: 'one', playing: false }
+  const b = { id: 'two', playing: true }
+  expect(choosePlayer([a, b], '')).toBe(b)
+  expect(choosePlayer([b, a], 'one')).toBe(a)
+  expect(choosePlayer([b], 'one')).toBeNull()
+  expect(choosePlayer([], '')).toBeNull()
+  const song = { id: 'one', title: 'Demo', artist: 'Example' }
+  expect(sessionTrackKey({ ...song, trackId: 'a' })).not.toBe(sessionTrackKey({ ...song, trackId: 'b' }))
+})
+
+it('renders only a timed lyric with an observed position', () => {
+  const data = { available: true, synced: true, source: null, note: null,
+    lines: [{ timeMs: 1000, text: 'First' }, { timeMs: 2000, text: 'Second' }] }
+  expect(syncedLine(data, 0.9)).toBe('')
+  expect(syncedLine(data, 1)).toBe('First')
+  expect(syncedLine(data, 2)).toBe('Second')
+  expect(syncedLine(data, null)).toBe('')
+  expect(syncedLine({ ...data, synced: false }, 2)).toBe('')
 })

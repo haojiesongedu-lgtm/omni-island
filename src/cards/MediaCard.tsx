@@ -5,6 +5,8 @@ import { artworkAccent, DEFAULT_ACCENT } from '../artwork'
 import { Icon } from '../icons'
 import { useI18n } from '../locale'
 import {
+  choosePlayer,
+  syncedLine,
   canCommitScrub,
   clampSeekSeconds,
   findActiveLyricIndex,
@@ -17,13 +19,18 @@ import './media-pro.css'
 
 export function useMedia() {
   const [connected, setConnected] = useState(false)
-  const [session, setSession] = useState<MediaSession | null>(null)
+  const [players, setPlayers] = useState<MediaSession[]>([])
+  const [preferred, selectPlayer] = useState('')
+  const session = choosePlayer(players, preferred)
+  const [revision, refreshNow] = useState(0)
+  const busy = useRef(false)
   const [error, setError] = useState('')
   const [nativeOnly, setNativeOnly] = useState(false)
   const [loading, setLoading] = useState(false)
   const [cover, setCover] = useState<{ key: string; art: string } | null>(null)
   const [accent, setAccent] = useState(DEFAULT_ACCENT)
   const [controlling, setControlling] = useState(false)
+  const interactiveConnect = useRef(false)
   const generation = useRef(0)
   const latestTrackKey = useRef<string | null>(null)
 
@@ -37,13 +44,15 @@ export function useMedia() {
     let poll: number | undefined
     async function refresh() {
       try {
-        const result = await invoke<MediaSession | null>('media_snapshot')
+        const interactive = interactiveConnect.current
+        interactiveConnect.current = false
+        const result = await invoke<MediaSession[]>('media_snapshot', { interactive })
         if (generation.current !== version) return
-        setSession(result)
+        setPlayers(result)
         setError('')
       } catch (error) {
         if (generation.current === version) {
-          setSession(null)
+          setPlayers([])
           setError(message(error))
         }
       } finally {
@@ -58,10 +67,10 @@ export function useMedia() {
       ++generation.current
       window.clearTimeout(poll)
     }
-  }, [connected])
+  }, [connected, revision])
 
   const id = session?.id
-  const coverKey = session && JSON.stringify([session.id, session.title, session.artist])
+  const coverKey = sessionTrackKey(session)
   useEffect(() => {
     if (!id || !coverKey) return
     let cancelled = false
@@ -90,6 +99,7 @@ export function useMedia() {
   }, [artwork])
 
   function connect() {
+    interactiveConnect.current = true
     setLoading(native)
     setError('')
     setNativeOnly(!native)
@@ -98,51 +108,86 @@ export function useMedia() {
 
   function disconnect() {
     ++generation.current
+    selectPlayer('')
     setConnected(false)
-    setSession(null)
+    setPlayers([])
     setCover(null)
     setError('')
     setNativeOnly(false)
   }
 
   const control = useCallback(async (action: MediaAction) => {
-    if (!session || controlling) return
+    if (!session || controlling || busy.current || latestTrackKey.current !== sessionTrackKey(session)) return
     const version = generation.current
+    busy.current = true
     setControlling(true)
     try {
-      await invoke('media_control', { id: session.id, action })
+      await invoke('media_control', { expected: session, action })
     } catch (error) {
       if (generation.current === version) setError(message(error))
     } finally {
+      busy.current = false
       setControlling(false)
+      refreshNow(n => n + 1)
     }
   }, [session, controlling])
 
   const seek = useCallback(async (seconds: number, expectedTrackKey?: string | null) => {
-    if (!session?.seek || controlling) return
+    if (!session?.seek || controlling || busy.current || latestTrackKey.current !== sessionTrackKey(session)) return
     const clamped = clampSeekSeconds(seconds, session.duration)
     if (clamped === null) return
     const currentKey = sessionTrackKey(session)
     if (expectedTrackKey && expectedTrackKey !== currentKey) return
     const version = generation.current
+    busy.current = true
     setControlling(true)
     try {
-      await invoke('media_seek', { id: session.id, seconds: clamped })
+      await invoke('media_seek', { expected: session, seconds: clamped })
       if (generation.current === version && latestTrackKey.current === currentKey) {
-        setSession(old => sessionTrackKey(old) === currentKey && old ? { ...old, seconds: clamped } : old)
+        setPlayers(old => old.map(p => sessionTrackKey(p) === currentKey ? { ...p, seconds: clamped } : p))
       }
     } catch (error) {
       if (generation.current === version) setError(message(error))
     } finally {
+      busy.current = false
       setControlling(false)
+      refreshNow(n => n + 1)
     }
   }, [session, controlling])
 
-  return { seek, connected, session, loading, controlling, error, nativeOnly, connect, disconnect, control, artwork, accent }
+  return { players, preferred, selectPlayer, seek, connected, session, loading, controlling, error, nativeOnly, connect, disconnect, control, artwork, accent }
+}
+
+export function CompactSong({ session, enabled, fallback }: { session: MediaSession | null; enabled: boolean; fallback: string }) {
+  const [sample, setSample] = useState<{ key: string; data: LyricsSnapshot }>()
+  const key = sessionTrackKey(session)
+  const [position, setPosition] = useState<{ session: MediaSession; seconds: number }>()
+  useEffect(() => {
+    if (!native || !enabled || !key || !session) return
+    let stale = false
+    // Only local timed lyrics in the collapsed view. Never activate a player.
+    void invoke<LyricsSnapshot>('media_lyrics', { title: session.title, artist: session.artist, source: '' })
+      .then(data => { if (!stale) setSample({ key, data }) }).catch(() => {})
+    return () => { stale = true }
+  }, [key, enabled])
+  const data = enabled && sample?.key === key ? sample.data : null
+  useEffect(() => {
+    if (!session?.playing || session.seconds === null || !data?.synced) return
+    const base = session.seconds
+    const started = performance.now()
+    const timer = window.setInterval(() => {
+      const elapsed = (performance.now() - started) / 1000
+      if (elapsed > 2) { window.clearInterval(timer); return }
+      setPosition({ session, seconds: base + elapsed })
+    }, 250)
+    return () => window.clearInterval(timer)
+  }, [session, data])
+  const line = syncedLine(data, position?.session === session ? position.seconds : session?.seconds ?? null)
+  return <span className="song-title" title={fallback}>{line || fallback}</span>
 }
 
 export function Equalizer({ playing }: { playing: boolean }) {
-  return <span className={playing ? 'eq' : 'eq paused'} aria-hidden="true"><i /><i /><i /><i /></span>
+  return <span className={playing ? 'eq' : 'eq paused'} aria-hidden="true"><i /><i /><i /><i /><i /><i /></span>
 }
 
 function time(seconds: number | null) {
@@ -159,9 +204,10 @@ export function MediaCard({ media, companion }: { media: ReturnType<typeof useMe
   const scrubRef = useRef<{ key: string | null; cancelled: boolean }>({ key: null, cancelled: false })
 
   const [rightMode, setRightMode] = useState<'companion' | 'lyrics' | 'devices'>('companion')
-  const [lyrics, setLyrics] = useState<{ key: string | null; data: LyricsSnapshot | null; loading: boolean; error: string }>({
+  const [loadedLyrics, setLyrics] = useState<{ key: string | null; data: LyricsSnapshot | null; loading: boolean; error: string }>({
     key: null, data: null, loading: false, error: '',
   })
+  const lyrics = loadedLyrics.key === currentKey ? loadedLyrics : { data: null, loading: !!session, error: '' }
   const [devices, setDevices] = useState<{ data: AudioDevicesSnapshot | null; loading: boolean; switching: boolean; error: string }>({
     data: null, loading: false, switching: false, error: '',
   })
@@ -177,7 +223,7 @@ export function MediaCard({ media, companion }: { media: ReturnType<typeof useMe
     if (rightMode !== 'lyrics' || !session || !native) return
     let cancelled = false
     const key = sessionTrackKey(session)
-    setLyrics(prev => ({ ...prev, key, loading: true, error: '' }))
+    setLyrics({ key, data: null, loading: true, error: '' })
     void invoke<LyricsSnapshot>('media_lyrics', {
       title: session.title,
       artist: session.artist,
@@ -188,7 +234,7 @@ export function MediaCard({ media, companion }: { media: ReturnType<typeof useMe
       if (!cancelled) setLyrics({ key, data: null, loading: false, error: message(err) })
     })
     return () => { cancelled = true }
-  }, [rightMode, currentKey, session])
+  }, [rightMode, currentKey])
 
   const refreshDevices = useCallback(async () => {
     if (!native) return
@@ -242,7 +288,7 @@ export function MediaCard({ media, companion }: { media: ReturnType<typeof useMe
       cancelScrub()
       return
     }
-    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key === 'Home' || event.key === 'End') {
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight' || event.key === 'Home' || event.key === 'End' || event.key === 'ArrowUp' || event.key === 'ArrowDown' || event.key === 'PageUp' || event.key === 'PageDown') {
       if (!scrubRef.current.key) {
         scrubRef.current = { key: currentKey, cancelled: false }
       }
@@ -269,6 +315,13 @@ export function MediaCard({ media, companion }: { media: ReturnType<typeof useMe
         </button>}
       </div>
       <div className="media-col">
+        {connected && (media.players.length > 1 || media.preferred) && <select className="player-select"
+          aria-label={t('layout.player')} value={media.preferred} disabled={controlling}
+          onChange={e => media.selectPlayer(e.target.value)}>
+          <option value="">{t('layout.auto')}</option>
+          {media.preferred && !session && <option disabled value={media.preferred}>{t('media.empty.noSession')}</option>}
+          {media.players.map(p => <option key={p.id} value={p.id}>{p.source} · {p.title}</option>)}
+        </select>}
         {!session ? <>
           <div className="track-title">{loading ? t('media.empty.searching') : t('media.empty.noSession')}</div>
           <p className="media-hint">{error || (nativeOnly ? t('media.nativeOnly') : connected ? t('media.empty.hintConnected') : t('media.empty.hintDisconnected'))}</p>
@@ -306,10 +359,10 @@ export function MediaCard({ media, companion }: { media: ReturnType<typeof useMe
                   : <span />}
             </div>
             {canSeek
-              ? <input type="range" min={0} max={session.duration!} step={1} disabled={controlling}
+              ? <input key={currentKey} type="range" min={0} max={session.duration!} step={1} disabled={controlling}
                   value={displaySeconds ?? 0} aria-label={t('media.scrubber')}
                   onPointerDown={e => startScrub(e.currentTarget.valueAsNumber)}
-                  onChange={e => startScrub(e.currentTarget.valueAsNumber)}
+                  onChange={e => { if (!scrubRef.current.cancelled) setPreview(e.currentTarget.valueAsNumber) }}
                   onPointerUp={e => commitScrub(e.currentTarget.valueAsNumber)}
                   onPointerCancel={cancelScrub}
                   onKeyDown={onScrubKeyDown}
@@ -317,12 +370,12 @@ export function MediaCard({ media, companion }: { media: ReturnType<typeof useMe
               : <span className="prog-track" aria-disabled="true"><span style={{ width: `${fraction}%` }} /></span>}
             <span className="scrubber-times"><span>{time(displaySeconds)}</span><span>{time(session.duration)}</span></span>
           </div>
-          <div className="media-controls">
+          <div className="media-controls" key={currentKey}>
             <button className="ctrl-btn" aria-label={t('media.control.previous')} disabled={controlling || !session.previous} onClick={() => void control('previous')}><Icon name="previous" size={18} /></button>
             <button className="ctrl-btn" aria-label={session.playing ? t('media.control.pause') : t('media.control.play')} disabled={controlling || !session.toggle} onClick={() => void control('toggle')}><Icon name={session.playing ? 'pause' : 'play'} size={22} /></button>
             <button className="ctrl-btn" aria-label={t('media.control.next')} disabled={controlling || !session.next} onClick={() => void control('next')}><Icon name="next" size={18} /></button>
           </div>
-          {error && <div className="media-error" role="status">{error}</div>}
+          {error && <div className="media-error" role="status">{error === 'track-changed' ? t('layout.changed') : error}</div>}
         </>}
       </div>
     </div>
@@ -377,18 +430,20 @@ export function MediaCard({ media, companion }: { media: ReturnType<typeof useMe
 export function SidePlayer({ media, open }: { media: ReturnType<typeof useMedia>; open: () => void }) {
   const { t } = useI18n()
   const { session, artwork, connected, loading, error, controlling, control } = media
-  const [lyrics, setLyrics] = useState<LyricsSnapshot | null>(null)
+  const [sample, setSample] = useState<{ key: string | null; data: LyricsSnapshot }>()
+  const key = sessionTrackKey(session)
+  const lyrics = sample?.key === key ? sample.data : null
   const title = session?.title
   const artist = session?.artist
   const source = session?.source
   useEffect(() => {
-    setLyrics(null)
+    setSample(undefined)
     if (!native || !title) return
     let stale = false
     void invoke<LyricsSnapshot>('media_lyrics', { title, artist, source })
-      .then(result => { if (!stale) setLyrics(result) }).catch(() => {})
+      .then(result => { if (!stale) setSample({ key, data: result }) }).catch(() => {})
     return () => { stale = true }
-  }, [title, artist, source])
+  }, [title, artist, source, key])
   const line = lyrics?.synced ? lyrics.lines[findActiveLyricIndex(lyrics.lines, session?.seconds ?? null)] : null
   return <section className="side-player" aria-label={t('app.card.media')}>
     <div className="side-track">
@@ -400,13 +455,13 @@ export function SidePlayer({ media, open }: { media: ReturnType<typeof useMedia>
         {session && <small title={line?.text || source}>{line?.text || source}</small>}
       </div>
     </div>
-    {error ? <span role="status" title={error}>{error}</span> : session &&
+    {error ? <span role="status" title={error}>{error === 'track-changed' ? t('layout.changed') : error}</span> : session &&
       <div className="side-time">{time(session.seconds)}
         <progress aria-label={t('media.scrubber')} max={session.duration || 1} value={session.duration ? session.seconds ?? 0 : 0} />
         {time(session.duration)}</div>}
     <div className="side-actions">
       {session ? (['previous', 'toggle', 'next'] as const).map(action =>
-        <button key={action} disabled={controlling || !session[action]} onClick={() => void control(action)}
+        <button key={key + action} disabled={controlling || !session[action]} onClick={() => void control(action)}
           aria-label={t(action === 'toggle' ? session.playing ? 'media.control.pause' : 'media.control.play' :
             action === 'next' ? 'media.control.next' : 'media.control.previous')}>
           <Icon name={action === 'toggle' ? session.playing ? 'pause' : 'play' : action} size={15} />

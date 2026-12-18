@@ -28,7 +28,9 @@ import { CalendarCard, CalendarCompanion } from './cards/CalendarCard'
 import { useCalendar, useCalendarRequesting } from './calendar'
 import { localDayRange } from './calendarDates'
 import { ClipboardCard } from './cards/ClipboardCard'
-import { Equalizer, MediaCard, SidePlayer, useMedia } from './cards/MediaCard'
+import { deviceChanges } from './deviceChanges'
+import type { DeviceSnapshot } from './deviceChanges'
+import { CompactSong, Equalizer, MediaCard, SidePlayer, useMedia } from './cards/MediaCard'
 import { ShelfCard } from './cards/ShelfCard'
 import { defineCards } from './cards/types'
 import { formatTemp, useWeather, WeatherCard, WeatherCompanion } from './cards/WeatherCard'
@@ -178,7 +180,7 @@ export function App() {
   const [ready, setReady] = useState(false)
   const [layout, setLayout] = useState<StableState | 'hud'>('compact')
   const [selected, setSelected] = useState<IslandCardId>(() => prefs.enabledCards.agents ? 'agents' : visibleCardIds(prefs)[0] ?? 'media')
-  const [hud, setHud] = useState<{ text: string; serial: number; signal?: SystemHud; warning?: boolean }>({ text: '', serial: 0 })
+  const [hud, setHud] = useState<{ text: string; serial: number; signal?: SystemHud; warning?: boolean; device?: boolean }>({ text: '', serial: 0 })
   const [pins, setPins] = useState<string[]>(readPins)
   const [paths, setPaths] = useState<string[]>(pins)
   const pinRef = useRef(pins)
@@ -220,7 +222,7 @@ export function App() {
   const expanded = layout === 'expanded'
   const media = useMedia()
   const weather = useWeather(prefs.weatherCity, prefs.weatherLocations[prefs.weatherCity],
-    prefs.compactDisplay === 'weather' || prefs.homeCompanion === 'weather' || (expanded && selected === 'weather'))
+    (prefs.activityOrder.length > 0 && prefs.enabledCards.weather) || prefs.compactDisplay === 'weather' || prefs.homeCompanion === 'weather' || (expanded && selected === 'weather'))
   const range = localDayRange(new Date(now))
   const calendar = useCalendar({ startMs: range.startMs, endMs: localDayRange(new Date(range.endMs)).endMs },
     prefs.enabledCards.calendar || prefs.homeCompanion === 'calendar')
@@ -264,14 +266,15 @@ export function App() {
 
   const enabledAgents = useMemo(() => prefs.enabledCards.agents ? agents.data?.agents ?? [] : [], [prefs.enabledCards.agents, agents.data])
   const activeAgent = enabledAgents.find(a => a.status === 'active')
-  const pinnedAgent = prefs.compactDisplay === 'agents' ? enabledAgents.find(a => a.primaryQuota || a.secondaryQuota) : undefined
+  const pinnedAgent = !prefs.activityOrder.length && prefs.compactDisplay === 'agents' ? enabledAgents.find(a => a.primaryQuota || a.secondaryQuota) : undefined
   const low = lowQuota(enabledAgents, prefs.dualActivity ? pinnedAgent : undefined)
-  const pinnedWeather = prefs.compactDisplay === 'weather' && prefs.enabledCards.weather ? weather.data : null
+  const pinnedWeather = (prefs.activityOrder.length || prefs.compactDisplay === 'weather') && prefs.enabledCards.weather ? weather.data : null
   const notices = useNotices(pendingUpdate ? availableUpdateVersion : null, enabledAgents, planner.alarms, now, prefs.enabledCards.notifications, calendar.lastSyncedAt ?? 0)
   const hasUpdateBadge = pendingUpdate && !notices.dnd
   const monitor = useMonitor(visible && pageVisible && prefs.enabledCards.monitor,
     expanded && selected === 'monitor', detail?.kind === 'monitor')
-  const { primary: activity, quotaBadge, noticeBadge } = compactActivities({
+  const { primary: activity, secondary, quotaBadge, noticeBadge } = compactActivities({
+    order: prefs.activityOrder,
     dual: prefs.dualActivity, dnd: notices.dnd, low: !!low,
     alert: hasUpdateBadge || (prefs.enabledCards.notifications && notices.unread > 0),
     playing: !!media.session?.playing && prefs.enabledCards.media,
@@ -332,18 +335,48 @@ export function App() {
     }
   }, [])
 
-  const showHud = useCallback((text: string, signal?: SystemHud, warning = false) => {
+  const showHud = useCallback((text: string, signal?: SystemHud, warning = false, device = false) => {
     const current = latest.current
-    if (!current.visible || ((signal || warning) && (current.picking || current.modalBusy || current.dragging))) return
+    if (!current.visible || ((signal || warning || device) && (current.picking || current.modalBusy || current.dragging))) return
     window.clearTimeout(hudTimeout.current)
     const inline = returnTo.current === 'expanded'
-    setHud(previous => ({ text, serial: previous.serial + 1, signal, warning }))
+    setHud(previous => ({ text, serial: previous.serial + 1, signal, warning, device }))
     if (!inline) setLayout('hud')
     hudTimeout.current = window.setTimeout(() => {
       setHud(previous => ({ text: '', serial: previous.serial }))
       setLayout(returnTo.current)
     }, hudDuration(inline, warning))
   }, [])
+
+  const deviceEnabled = native && prefs.deviceHud && visible && pageVisible && !notices.dnd
+  useEffect(() => {
+    if (!deviceEnabled) return
+    let previous: DeviceSnapshot | null = null
+    let stopped = false
+    let timer: number | undefined
+    async function poll() {
+      try {
+        const next = await invoke<DeviceSnapshot>('device_snapshot')
+        if (stopped) return
+        const changes = deviceChanges(previous, next)
+        previous = next
+        if (!changes.length || latest.current.layout === 'hud') return
+        const text = changes.map(key => {
+          const label = t(`layout.${key}`)
+          return key === 'connected' || key === 'disconnected' || next.percent === null
+            ? label : label + ' ' + next.percent + '%'
+        }).join(' · ')
+        showHud(text, undefined, false, true)
+      } catch { previous = null }
+      finally { if (!stopped) timer = window.setTimeout(() => void poll(), 45_000) }
+    }
+    void poll()
+    return () => { stopped = true; window.clearTimeout(timer) }
+  }, [deviceEnabled, showHud, t])
+
+  useEffect(() => {
+    if (!deviceEnabled && hud.device) change(returnTo.current)
+  }, [deviceEnabled, hud.device, change])
 
   const seenNotice = useRef('')
   useEffect(() => {
@@ -814,7 +847,7 @@ export function App() {
 
   const mediaDetail = detail?.kind === 'media'
   const panel = mediaDetail ? 'media' : selected
-  const split = !locked && prefs.enabledCards.media && ['agents', 'calendar', 'weather', 'clipboard'].includes(selected)
+  const split = prefs.sidePlayer !== 'none' && !locked && prefs.enabledCards.media && ['agents', 'calendar', 'weather', 'clipboard'].includes(selected)
   const upcoming = state === 'silent' && !notices.dnd && prefs.enabledCards.calendar ? planner.next : undefined
   const primaryCard = upcoming ? 'calendar' : activity === 'media' || activity === 'weather' ? activity
     : activity === 'quota' || activity === 'agent' ? 'agents'
@@ -839,7 +872,7 @@ export function App() {
   const clock = new Date(now)
   const clockText = `${String(clock.getHours()).padStart(2, '0')}:${String(clock.getMinutes()).padStart(2, '0')}`
   return <I18nProvider mode={prefs.locale}><main className="anchor" data-mode={mode} data-native={native}
-    data-theme={resolvedTheme} data-screen={screen} data-state={state} data-live={live}
+    data-static-wave={prefs.reduceMotion} data-theme={resolvedTheme} data-screen={screen} data-state={state} data-live={live}
     data-notch={notchWidth > 0} data-wide-notch={notchWidth > 160}
     style={{ '--accent': media.accent, '--notch': notchWidth + 'px' } as CSSProperties}>
     <Ear side="left" />
@@ -865,7 +898,8 @@ export function App() {
             : <><i className="silent-dot" /><span className="silent-brand">OmniIsland</span></>) : activity === 'media' ? <>
             {media.artwork ? <img className="mini-cover" src={media.artwork} alt="" /> :
               <span className="mini-cover"><Icon name="music" size={14} /></span>}
-            <span className="song-title" title={song}>{song}</span><Equalizer playing={live} />
+            <CompactSong session={media.session} fallback={song} enabled={prefs.compactLyrics && live && layout === 'compact'} />
+            <Equalizer playing={live && !!media.session?.playing} />
           </> : activity === 'weather' && pinnedWeather ? <>
             <Icon name={pinnedWeather.code <= 1 ? 'sun' : 'weather'} />
             <span className="compact-metric">{formatTemp(pinnedWeather.tempC, prefs.weatherUnit)}</span>
@@ -877,6 +911,13 @@ export function App() {
             <Icon name="bell" /><span className="compact-metric">{notices.unread || ''}</span>
           </>}
         </button>
+        {!indicator && secondary && secondary !== 'quota' && secondary !== 'alert' &&
+          <button className="activity-chip" title={t(`layout.${secondary}`)} aria-label={t(`layout.${secondary}`)}
+            onClick={() => expand(secondary === 'agent' ? 'agents' : secondary === 'load' ? 'monitor' : secondary, true)}>
+            {secondary === 'media' ? <Equalizer playing={live && !!media.session?.playing} />
+              : secondary === 'weather' && pinnedWeather ? formatTemp(pinnedWeather.tempC, prefs.weatherUnit)
+              : secondary === 'agent' ? <Icon name="agents" /> : <LoadIcon />}
+          </button>}
         {!indicator && quotaBadge && badge && <button className="activity-chip quota-chip"
           aria-label={badge.text} title={badge.text}
           onClick={() => expand('agents', true)}>{badge.content}</button>}
@@ -942,7 +983,7 @@ export function App() {
             </button>
           </div>
         </div>
-        <div className={split ? 'card-stage split-stage' : 'card-stage'}>
+        <div className={split ? 'card-stage split-stage' : 'card-stage'} data-player={prefs.sidePlayer}>
           {split && expanded && <SidePlayer media={media} open={() => openDetail({ kind: 'media', id: 'media' })} />}
           {mountedCards.map(card => <section
             key={card.id} id={`panel-${card.id}`} className="card-pane" role="tabpanel"

@@ -164,16 +164,32 @@ impl Drop for Runtime {
     }
 }
 
-fn current() -> WinResult<Option<MediaSession>> {
+fn players() -> WinResult<Vec<MediaSession>> {
     let manager = Manager::RequestAsync()?.join()?;
-    Ok(manager.GetCurrentSession().ok())
+    let sessions = manager.GetSessions()?;
+    let mut all = Vec::new();
+    for index in 0..sessions.Size()? {
+        all.push(sessions.GetAt(index)?);
+    }
+    if let Some(current) = manager.GetCurrentSession().ok().and_then(|s| s.SourceAppUserModelId().ok()) {
+        all.sort_by_key(|p| p.SourceAppUserModelId().ok().as_ref() != Some(&current));
+    }
+    Ok(all)
 }
 
-fn snapshot() -> WinResult<Option<Session>> {
-    let _runtime = Runtime::enter()?;
-    let Some(player) = current()? else {
-        return Ok(None);
-    };
+// AUMIDs can be shared by several tabs. Never control an ambiguous source.
+fn selected(id: &str) -> WinResult<Option<MediaSession>> {
+    let mut found = None;
+    for player in players()? {
+        if player.SourceAppUserModelId()?.to_string() == id {
+            if found.is_some() { return Ok(None); }
+            found = Some(player);
+        }
+    }
+    Ok(found)
+}
+
+fn snapshot(player: &MediaSession) -> WinResult<Option<Session>> {
     let media = player.TryGetMediaPropertiesAsync()?.join()?;
     let title = media.Title()?.to_string();
     let info = player.GetPlaybackInfo()?;
@@ -202,6 +218,8 @@ fn snapshot() -> WinResult<Option<Session>> {
     let id = player.SourceAppUserModelId()?.to_string();
     Ok(Some(Session {
         source: id.clone(),
+        track_id: None,
+        instance: None,
         id,
         title,
         artist: media.Artist()?.to_string(),
@@ -220,17 +238,28 @@ fn snapshot() -> WinResult<Option<Session>> {
     }))
 }
 
-pub fn media_snapshot() -> Result<Option<Session>, String> {
-    snapshot().map_err(|_| "Windows 媒体会话接口暂不可用".into())
+pub fn media_snapshot(_: bool) -> Result<Vec<Session>, String> {
+    let _runtime = Runtime::enter().map_err(|_| "Windows Runtime")?;
+    let players = players().map_err(|_| "Windows media sessions")?;
+    let mut sessions = Vec::new();
+    for player in &players {
+        if let Ok(Some(session)) = snapshot(player) {
+            if players.iter().filter(|p| p.SourceAppUserModelId().is_ok_and(|x| x.to_string() == session.id)).count() == 1 {
+                sessions.push(session);
+            }
+        }
+    }
+    Ok(sessions)
 }
 
-pub fn media_control(id: &str, action: Control) -> Result<(), String> {
+pub fn media_control(expected: &Session, action: Control) -> Result<(), String> {
+    let id = expected.id.as_str();
     let control = || -> WinResult<bool> {
         let _runtime = Runtime::enter()?;
-        let Some(player) = current()? else {
+        let Some(player) = selected(id)? else {
             return Ok(false);
         };
-        if player.SourceAppUserModelId()?.to_string() != id {
+        if !snapshot(&player)?.is_some_and(|s| s.matches(expected) && s.playing == expected.playing) {
             return Ok(false);
         }
         let info = player.GetPlaybackInfo()?;
@@ -253,13 +282,14 @@ pub fn media_control(id: &str, action: Control) -> Result<(), String> {
     }
 }
 
-pub fn media_seek(id: &str, seconds: f64) -> Result<(), String> {
+pub fn media_seek(expected: &Session, seconds: f64) -> Result<(), String> {
+    let id = expected.id.as_str();
     let seek = || -> WinResult<bool> {
         let _runtime = Runtime::enter()?;
-        let Some(player) = current()? else {
+        let Some(player) = selected(id)? else {
             return Ok(false);
         };
-        if player.SourceAppUserModelId()?.to_string() != id
+        if !snapshot(&player)?.is_some_and(|s| s.matches(expected))
             || !player
                 .GetPlaybackInfo()?
                 .Controls()?
@@ -281,7 +311,7 @@ pub fn media_seek(id: &str, seconds: f64) -> Result<(), String> {
 pub fn media_artwork(id: &str) -> Option<Vec<u8>> {
     use windows::Storage::Streams::DataReader;
     let _runtime = Runtime::enter().ok()?;
-    let player = current().ok()??;
+    let player = selected(id).ok()??;
     if player.SourceAppUserModelId().ok()?.to_string() != id {
         return None;
     }

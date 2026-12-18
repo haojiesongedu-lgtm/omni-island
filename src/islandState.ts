@@ -74,10 +74,18 @@ export function crossings(previous: Map<string, number>, agents: AgentUsage[]) {
 }
 
 export function compactActivities(input: {
+  order?: import('./interaction').Activity[]
   dual: boolean; dnd: boolean; alert: boolean; low: boolean; playing: boolean
   pin: 'agent' | 'weather' | null; agent: boolean; load: boolean
 }) {
   const { dual, dnd, alert, low, playing, pin, agent, load } = input
+  if (input.order?.length) {
+    const available = { media: playing, quota: !dnd && low, alert: !dnd && alert,
+      agent: agent || pin === 'agent', load, weather: pin === 'weather' }
+    const ordered = input.order.filter(key => available[key])
+    const secondary = dual ? ordered[1] : undefined
+    return { primary: ordered[0] ?? null, secondary, quotaBadge: secondary === 'quota', noticeBadge: secondary === 'alert' }
+  }
   const focus = pin ?? (playing ? 'media' : null)
   const primary = dual && focus ? focus : activityFor(alert, playing, agent, load, pin, low, dnd)
   return {

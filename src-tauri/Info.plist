@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+  <key>NSBluetoothAlwaysUsageDescription</key>
+  <string>OmniIsland checks existing Bluetooth connections for optional device alerts.</string>
   <key>NSAppleEventsUsageDescription</key>
   <string>OmniIsland displays and controls the current track in Music or Spotify when you connect media.</string>
   <key>NSCalendarsUsageDescription</key>
