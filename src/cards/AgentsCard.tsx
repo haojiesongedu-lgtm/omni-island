@@ -6,6 +6,7 @@ import { useI18n } from '../locale'
 import { native } from '../native'
 import type { AgentsUsageSnapshot, AgentUsage } from '../native'
 import type { createTranslator, TranslationKey } from '../i18n'
+import { fieldSource, tokenLabel } from './agentFields'
 import './agents-columns.css'
 
 export function useAgentsUsage(active: boolean) {
@@ -101,6 +102,9 @@ export function AgentsCard({ usage, id, onOpen }: { usage: ReturnType<typeof use
   const visibleAgents = agents.slice((page % (pages || 1)) * 3).slice(0, 3)
   const detail = agents.find(a => a.id === id)
 
+  const stamp = (ms?: number | null) => ms == null ? '—' : new Date(ms).toLocaleString(locale, {
+    month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit',
+  })
   if (detail) return <div className="reading detail-content agent-detail">
     <strong className="agent-name">
       <i className={`agent-dot ${detail.status}`} />
@@ -113,18 +117,21 @@ export function AgentsCard({ usage, id, onOpen }: { usage: ReturnType<typeof use
           <span>{formatQuotaLabel(quota.label, t)} · {formatRelativeReset(quota.resetAtMs, quota.resetLabel, t)}</span>
           <b>{t('agents.quota.remaining', { percent: Math.round(quota.remainingPercent) })}</b>
         </div>
+        <span>{t('desk.local')} · {stamp(quota.sampledAtMs)}</span>
         <div className={`brim-bar ${detail.id}`}>
           <span className={quota.remainingPercent <= 15 ? 'warn' : quota.remainingPercent <= 25 ? 'low' : ''} style={{ width: `${Math.max(0, Math.min(100, quota.remainingPercent))}%` }} />
         </div>
       </div>)}
       {!detail.primaryQuota && !detail.secondaryQuota && <span>{t('agents.quota.unknown')}</span>}
-      <div className="reading-line"><span>{t('desk.sessions')}</span><b>{detail.todaySessions?.toLocaleString(locale) ?? '—'}</b></div>
-      <div className="reading-line"><span>{t(detail.id === 'codex' ? 'desk.dayTokens' : 'desk.tokens')}</span>
+      <div className="reading-line"><span>{t(detail.id === 'gemini' ? 'desk.files' : 'desk.sessions')} · {fieldSource(detail.sessionSource, t)}</span><b>{detail.todaySessions?.toLocaleString(locale) ?? '—'}</b></div>
+      <div className="reading-line"><span>{t(tokenLabel(detail))} · {fieldSource(detail.tokenSource, t)}</span>
         <b>{detail.totalTokens?.toLocaleString(locale) ?? '—'}</b></div>
     </div>
     <div className="agent-facts">
-      <strong>{t('desk.source')}</strong>
-      <span>{t(detail.id === 'codex' ? 'desk.codexSource' : detail.id === 'claude' ? 'desk.claudeSource' : 'desk.otherSource')}</span>
+      <strong>{t('desk.checked')} · {stamp(data?.checkedAt)}</strong>
+      <span>{t('desk.signal')} · {fieldSource(detail.activitySource, t)} · {stamp(detail.lastActiveMs)}</span>
+      <span>{t('desk.sample')} · {stamp(detail.statsAtMs)}</span>
+      {detail.id !== 'gemini' && <span>{t(detail.id === 'codex' ? 'desk.codexSource' : detail.id === 'claude' ? 'desk.claudeSource' : 'desk.otherSource')}</span>}
     </div>
   </div>
 
@@ -173,7 +180,7 @@ export function AgentsCard({ usage, id, onOpen }: { usage: ReturnType<typeof use
                 <strong>{agent.todaySessions ?? '—'} ›</strong>
               </div>
               <div className="agent-foot-row">
-                <span>Tokens</span>
+                <span>{t(tokenLabel(agent))}</span>
                 <strong>{formatCompactTokens(agent.totalTokens)}</strong>
               </div>
             </div>

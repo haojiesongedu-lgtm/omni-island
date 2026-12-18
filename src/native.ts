@@ -139,6 +139,7 @@ export interface CalendarUpsertPayload {
 }
 
 export interface AgentQuota {
+  sampledAtMs?: number
   expiresAtMs: number
   label: string
   usedPercent: number
@@ -147,7 +148,14 @@ export interface AgentQuota {
   resetLabel: string | null
 }
 
+export type AgentSource = 'local' | 'desktop' | 'cli' | 'cache'
+
 export interface AgentUsage {
+  activitySource?: AgentSource | null
+  sessionSource?: AgentSource | null
+  tokenSource?: AgentSource | null
+  statsAtMs?: number | null
+  dailyTokens?: boolean
   id: string
   name: string
   installed: boolean

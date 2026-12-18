@@ -10,6 +10,7 @@ use std::time::SystemTime;
 #[serde(rename_all = "camelCase")]
 pub struct AgentQuota {
     pub label: String,
+    pub sampled_at_ms: i64,
     pub expires_at_ms: i64,
     pub used_percent: f64,
     pub remaining_percent: f64,
@@ -25,6 +26,11 @@ pub struct AgentUsage {
     pub installed: bool,
     pub source_kind: String,
     pub status: String,
+    pub activity_source: Option<&'static str>,
+    pub session_source: Option<&'static str>,
+    pub token_source: Option<&'static str>,
+    pub stats_at_ms: Option<i64>,
+    pub daily_tokens: bool,
     pub today_sessions: Option<u32>,
     pub total_tokens: Option<u64>,
     pub quota_scope: Option<String>,
@@ -327,6 +333,7 @@ fn quota(window: &(i64, RateWindow), now: i64, label: &str, minutes: i64) -> Opt
     };
     Some(AgentQuota {
         label: label.into(),
+        sampled_at_ms: *at,
         expires_at_ms: reset.map_or(i64::MAX, |at| at.timestamp_millis())
             .min(at.saturating_add(minutes * 60_000)),
         used_percent: used,
@@ -557,32 +564,42 @@ fn latest_dir_activity(dir: &Path, now: i64) -> Option<i64> {
     best
 }
 
-fn count_today_entries(dir: &Path, now: i64) -> (u32, Option<i64>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return (0, None);
-    };
-    let today = Local::now().date_naive();
+// A conversation file is a local activity signal, never an account quota.
+fn conversations(dir: &Path, now: i64) -> Option<(u32, i64)> {
+    let today = Local.timestamp_millis_opt(now).single()?.date_naive();
+    let mut latest = None;
     let mut count = 0u32;
-    let mut latest: Option<i64> = None;
-    for entry in entries.flatten().take(200) {
-        if let Ok(meta) = entry.metadata() {
-            if let Some(ms) = modified_ms(&meta) {
-                if ms <= now {
-                    let is_today = Utc
-                        .timestamp_millis_opt(ms)
-                        .single()
-                        .is_some_and(|dt| dt.with_timezone(&Local).date_naive() == today);
-                    if is_today {
-                        count += 1;
-                    }
-                    if latest.is_none_or(|b| ms > b) {
-                        latest = Some(ms);
-                    }
-                }
-            }
+    for (index, entry) in fs::read_dir(dir).ok()?.enumerate() {
+        if index >= 10000 {
+            return None; // Never publish a truncated count.
+        }
+        let entry = entry.ok()?;
+        if entry.path().extension().is_none_or(|ext| ext != "pb") {
+            continue;
+        }
+        let meta = entry.metadata().ok()?;
+        if !meta.is_file() || meta.len() == 0 {
+            continue;
+        }
+        let ms = modified_ms(&meta)?;
+        if ms > now {
+            continue;
+        }
+        latest = latest.max(Some(ms));
+        if Local.timestamp_millis_opt(ms).single()?.date_naive() == today {
+            count += 1;
         }
     }
-    (count, latest)
+    Some((count, latest?))
+}
+
+fn preferred_conversations(root: &Path, now: i64) -> Option<(u32, i64, &'static str)> {
+    [("antigravity", "desktop"), ("antigravity-cli", "cli")]
+        .into_iter()
+        .find_map(|(folder, source)| {
+            conversations(&root.join(folder).join("conversations"), now)
+                .map(|(count, at)| (count, at, source))
+        })
 }
 
 fn usage(
@@ -607,7 +624,7 @@ fn usage(
     let summary = match (today_sessions, total_tokens) {
         (Some(count), Some(tokens)) => format!("今日 {count} 会话 · {}", format_tokens(tokens)),
         (Some(count), None) => format!("今日 {count} 会话 · 用量未知"),
-        (None, Some(tokens)) => format!("本机累计 {}", format_tokens(tokens)),
+        (None, Some(tokens)) => format!("本机今日 {}", format_tokens(tokens)),
         (None, None) if installed => "使用量未知".into(),
         _ => "未检测到本机安装".into(),
     };
@@ -617,6 +634,11 @@ fn usage(
         installed,
         source_kind: if installed { "cli" } else { "none" }.into(),
         status: status.into(),
+        activity_source: last_active_ms.map(|_| if id == "codex" { "local" } else { "desktop" }),
+        session_source: today_sessions.map(|_| "local"),
+        token_source: total_tokens.map(|_| "local"),
+        daily_tokens: id == "codex",
+        stats_at_ms: last_active_ms.filter(|_| id == "codex"),
         today_sessions,
         total_tokens,
         quota_scope: None,
@@ -645,6 +667,16 @@ fn claude_stats(stats: &serde_json::Value, date: &str) -> (Option<u32>, Option<u
     (sessions, tokens)
 }
 
+fn daily_tokens(stats: &serde_json::Value, date: &str) -> Option<u64> {
+    let mut days = stats["dailyModelTokens"].as_array()?.iter()
+        .filter(|day| day["date"].as_str() == Some(date));
+    let models = days.next()?["tokensByModel"].as_object()?;
+    if days.next().is_some() || models.is_empty() {
+        return None;
+    }
+    models.values().try_fold(0u64, |sum, n| sum.checked_add(n.as_u64()?))
+}
+
 fn scan_claude(home: Option<&Path>, now: i64) -> AgentUsage {
     let has_desktop = desktop_installed(home, &["Claude.app"], &["Claude"], &["Claude"], &["Claude"]);
     let dir = home.map(|h| h.join(".claude"));
@@ -655,50 +687,40 @@ fn scan_claude(home: Option<&Path>, now: i64) -> AgentUsage {
                 || path.join("stats-cache.json").is_file()
         });
     let installed = has_desktop || has_cli;
-    let mut last_active_ms = app_support_dir(home, "Claude").and_then(|d| latest_dir_activity(&d, now));
-    let (mut today_sessions, mut lifetime_tokens) = (None, None);
-    if let Some(dir) = dir {
-        if let Ok(raw) = fs::read_to_string(dir.join("stats-cache.json")) {
-            if let Ok(stats) = serde_json::from_str(&raw) {
-                let date = Local::now().format("%Y-%m-%d").to_string();
-                (today_sessions, lifetime_tokens) = claude_stats(&stats, &date);
-            }
-        }
-        let mut files = Vec::new();
+    let desktop = app_support_dir(home, "Claude").and_then(|d| latest_dir_activity(&d, now));
+    let mut files = Vec::new();
+    if let Some(dir) = &dir {
         collect_recent_files(&dir.join("projects"), "jsonl", 2, &mut files);
-        if let Some(cli_latest) = files.iter().map(|(ms, _)| *ms).filter(|&ms| ms <= now).max() {
-            if last_active_ms.is_none_or(|b| cli_latest > b) {
-                last_active_ms = Some(cli_latest);
-            }
-        }
-        if today_sessions.is_none() {
-            let (cnt, sess_latest) = count_today_entries(&dir.join("sessions"), now);
-            if cnt > 0 {
-                today_sessions = Some(cnt);
-            }
-            if let Some(ms) = sess_latest {
-                if last_active_ms.is_none_or(|b| ms > b) {
-                    last_active_ms = Some(ms);
-                }
-            }
-        }
     }
-    let mut agent = usage(
-        "claude",
-        "Claude",
-        installed,
-        today_sessions,
-        None,
-        last_active_ms,
-        now,
-    );
+    let cli = files.iter().map(|(ms, _)| *ms).filter(|&ms| ms <= now).max();
+    let mut agent = usage("claude", "Claude", installed, None, None, desktop.or(cli), now);
     agent.source_kind = resolve_source_kind(has_desktop, has_cli).into();
-    agent.total_tokens = lifetime_tokens;
-    if let Some(tokens) = lifetime_tokens {
-        agent.summary = match today_sessions {
-            Some(count) => format!("今日 {count} 会话 · 缓存累计 {}", format_tokens(tokens)),
-            None => format!("缓存累计 {}", format_tokens(tokens)),
-        };
+    agent.activity_source = desktop.map(|_| "desktop").or(cli.map(|_| "cli"));
+    let cache = dir.and_then(|dir| {
+        let file = File::open(dir.join("stats-cache.json")).ok()?;
+        let meta = file.metadata().ok()?;
+        let at = modified_ms(&meta)?;
+        if !meta.is_file() || meta.len() > 8_388_608 || at > now {
+            return None;
+        }
+        Some((at, serde_json::from_reader::<_, serde_json::Value>(file).ok()?))
+    });
+    if let Some((at, stats)) = cache {
+        let date = Local.timestamp_millis_opt(now).unwrap().format("%Y-%m-%d").to_string();
+        let (sessions, lifetime) = claude_stats(&stats, &date);
+        let daily = daily_tokens(&stats, &date);
+        agent.stats_at_ms = Some(at);
+        agent.today_sessions = sessions;
+        agent.session_source = sessions.map(|_| "cache");
+        agent.total_tokens = daily.or(lifetime);
+        agent.daily_tokens = daily.is_some();
+        agent.token_source = agent.total_tokens.map(|_| "cache");
+        if let Some(tokens) = agent.total_tokens {
+            let period = if agent.daily_tokens { "今日" } else { "缓存累计" };
+            agent.summary = format!("{period} {}", format_tokens(tokens));
+        } else if let Some(count) = sessions {
+            agent.summary = format!("今日 {count} 会话");
+        }
     }
     agent
 }
@@ -716,24 +738,16 @@ fn scan_antigravity(home: Option<&Path>, now: i64) -> AgentUsage {
         || find_binary("gemini")
         || home.is_some_and(|h| h.join(".gemini").is_dir());
     let installed = has_desktop || has_cli;
-    let mut today_total = 0u32;
-    let mut last_active_ms = app_support_dir(home, "Antigravity").and_then(|d| latest_dir_activity(&d, now));
-    if let Some(h) = home {
-        for sub in [
-            ".gemini/antigravity/conversations",
-            ".gemini/antigravity-cli/conversations",
-        ] {
-            let (cnt, latest) = count_today_entries(&h.join(sub), now);
-            today_total += cnt;
-            if let Some(ms) = latest {
-                if last_active_ms.is_none_or(|b| ms > b) {
-                    last_active_ms = Some(ms);
-                }
-            }
-        }
-    }
-    let today_sessions = if today_total > 0 { Some(today_total) } else { None };
-    let mut agent = usage("gemini", "Antigravity", installed, today_sessions, None, last_active_ms, now);
+    let sample = home.and_then(|h| preferred_conversations(&h.join(".gemini"), now));
+    let desktop = app_support_dir(home, "Antigravity").and_then(|d| latest_dir_activity(&d, now));
+    let activity = match sample {
+        Some((_, at, "desktop")) => desktop.max(Some(at)),
+        _ => desktop.or(sample.map(|s| s.1)),
+    };
+    let mut agent = usage("gemini", "Antigravity", installed, sample.map(|s| s.0), None, activity, now);
+    agent.activity_source = desktop.map(|_| "desktop").or(sample.map(|s| s.2));
+    agent.session_source = sample.map(|s| s.2);
+    agent.stats_at_ms = sample.map(|s| s.1);
     agent.source_kind = resolve_source_kind(has_desktop, has_cli).into();
     agent
 }
@@ -748,9 +762,10 @@ fn scan_qoder(home: Option<&Path>, now: i64) -> AgentUsage {
     );
     let has_cli = find_binary("qodercli") || find_binary("qoder") || home.is_some_and(|h| h.join(".qoder").is_dir());
     let installed = has_desktop || has_cli;
-    let last_active_ms = app_support_dir(home, "com.qodercn.app.stable")
-        .or_else(|| app_support_dir(home, "Qoder"))
-        .and_then(|d| latest_dir_activity(&d, now));
+    let last_active_ms = ["com.qodercn.app.stable", "Qoder"]
+        .into_iter()
+        .filter_map(|name| latest_dir_activity(&app_support_dir(home, name)?, now))
+        .max();
     let mut agent = usage("qoder", "Qoder", installed, None, None, last_active_ms, now);
     agent.source_kind = resolve_source_kind(has_desktop, has_cli).into();
     agent
@@ -1029,6 +1044,33 @@ mod tests {
             claude_stats(&serde_json::json!({}), "2026-01-02"),
             (None, None)
         );
+    }
+
+    #[test]
+    fn daily_cache_checks_dates_zero_and_overflow() {
+        for (value, expected) in [(0u64, Some(2)), (u64::MAX, None)] {
+            let stats = serde_json::json!({"dailyModelTokens": [
+                {"date":"today","tokensByModel":{"a":value,"b":2}}
+            ]});
+            assert_eq!(daily_tokens(&stats, "today"), expected);
+            assert_eq!(daily_tokens(&stats, "yesterday"), None);
+        }
+    }
+
+    #[test]
+    fn conversations_prefer_desktop_without_adding_cli() {
+        let root = std::env::temp_dir().join(format!("island-pb-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        for (folder, expected) in [("antigravity-cli", "cli"), ("antigravity", "desktop")] {
+            let dir = root.join(folder).join("conversations");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join("noise.txt"), "x").unwrap();
+            assert!(conversations(&dir, Utc::now().timestamp_millis()).is_none());
+            fs::write(dir.join("sample.pb"), "x").unwrap();
+            let (count, _, source) = preferred_conversations(&root, Utc::now().timestamp_millis()).unwrap();
+            assert_eq!((count, source), (1, expected));
+        }
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
