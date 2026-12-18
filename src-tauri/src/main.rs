@@ -4,6 +4,7 @@ mod agents;
 mod calendar;
 mod clipboard;
 mod devices;
+mod extensions;
 mod transfer;
 mod interaction;
 mod media;
@@ -458,6 +459,7 @@ fn main() {
             calendar::calendar_upsert_event,
             calendar::calendar_delete_event,
             agents::agents_usage_snapshot,
+            extensions::extensions_list,
         ])
         .on_webview_event(|_, event| {
             use tauri::DragDropEvent::{Drop, Enter, Leave};

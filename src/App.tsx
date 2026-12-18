@@ -179,7 +179,7 @@ export function App() {
   }, [])
   const [ready, setReady] = useState(false)
   const [layout, setLayout] = useState<StableState | 'hud'>('compact')
-  const [selected, setSelected] = useState<IslandCardId>(() => prefs.enabledCards.agents ? 'agents' : visibleCardIds(prefs)[0] ?? 'media')
+  const [selected, setSelected] = useState<IslandCardId>(() => prefs.enabledCards.media ? 'media' : visibleCardIds(prefs)[0] ?? 'media')
   const [hud, setHud] = useState<{ text: string; serial: number; signal?: SystemHud; warning?: boolean; device?: boolean }>({ text: '', serial: 0 })
   const [pins, setPins] = useState<string[]>(readPins)
   const [paths, setPaths] = useState<string[]>(pins)
@@ -958,8 +958,6 @@ export function App() {
                 tabIndex={selected === card.id ? 0 : -1} onKeyDown={event => onTabKey(event, index)}
                 onClick={() => selectCard(card.id)}>
                 <Icon name={card.icon} />
-                {(selected === card.id || ['calendar', 'agents', 'weather', 'clipboard'].includes(card.id)) &&
-                  <span>{cardTitle}</span>}
                 {card.id === 'notifications' && notices.unread > 0 && <i className="update-dot" />}
               </button>
             })}
@@ -971,14 +969,17 @@ export function App() {
             {(mode === 'floating_window' || inputWarning) && native &&
               <span role="status" className="platform-note" title={inputWarning ? t('app.platform.degraded') : t(platformLabelKeys[mode])}>
                 {inputWarning ? t('app.platform.degraded') : t(platformLabelKeys[mode])}</span>}
-            <button className="nav-pill" aria-pressed={notices.dnd} onClick={() => notices.setDnd(!notices.dnd)}>
-              {t('notice.dnd')}</button>
-            <button className="top-icon-btn" aria-label={t('desk.collapse')} onClick={collapse}><Icon name="up" /></button>
+            <button className="top-icon-btn" aria-pressed={notices.dnd}
+              title={t('notice.dnd')} aria-label={t('notice.dnd')}
+              onClick={() => notices.setDnd(!notices.dnd)}>
+              <Icon name="bell" />
+            </button>
+            <button className="top-icon-btn" title={t('desk.collapse')} aria-label={t('desk.collapse')} onClick={collapse}><Icon name="up" /></button>
             <button className="top-icon-btn gear-btn"
               title={hasUpdateBadge ? t('update.badge.found') : t('app.settings.title')}
               aria-label={hasUpdateBadge ? t('update.badge.found') : t('app.settings.title')}
               onClick={() => openSettingsTab(hasUpdateBadge ? 'updates' : 'appearance')}>
-              <Icon name="settings" /><span>{t('desk.settings')}</span>
+              <Icon name="settings" />
               {hasUpdateBadge && <span className="update-dot" />}
             </button>
           </div>
